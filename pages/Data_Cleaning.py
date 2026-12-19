@@ -1,10 +1,18 @@
-"""Page 3 - Dataset Quality & Cleaning: full-source chunk processing."""
+"""Page: Dataset Quality & Cleaning — organized, dynamic 3-step interface.
+
+Uses Person 1's chunked engine (`src/data_cleaning.py` & `src/data_quality.py`)
+without modifying backend modules, and works on any dataset selected from the
+landing screen, Data Explorer, or uploaded directly.
+"""
+from __future__ import annotations
 
 from pathlib import Path
 
 import pandas as pd
+import plotly.express as px
 import streamlit as st
 
+from pages._helpers import get_available_datasets, set_active_workspace
 from src.data_cleaning import (
     analyze_full_dataset,
     clean_full_dataset,
@@ -37,108 +45,84 @@ OUTLIER_ACTIONS = {
     "Drop rows containing outliers": "drop_rows",
 }
 
-st.title("Data Quality & Cleaning")
+st.title("🧹 Data Quality & Cleaning")
 st.caption(
-    "Analyze and clean the complete registered source file. The preview is used "
-    "to discover columns and display examples only."
+    "Structured 3-step full-source cleaning workflow powered by chunked processing "
+    "(preserves the original file untouched)."
 )
 
-preview = st.session_state.get("data")
-dataset_type = st.session_state.get("dataset_type") or "generic"
-source_value = st.session_state.get("dataset_source_path")
+# ------------------------------------------------------------------
+# 0. Dynamic Source Selection (works right after Landing Gate OR Explorer)
+# ------------------------------------------------------------------
+available = get_available_datasets()
+file_sources = {
+    label: entry for label, entry in available.items()
+    if entry.get("kind") == "file" and Path(entry["path"]).is_file()
+}
 
-if not isinstance(preview, pd.DataFrame) or not source_value:
-    st.warning("Load a dataset from Dataset Explorer first.")
+if not file_sources:
+    st.warning("No dataset file registered yet. Select or upload a dataset from the Dashboard or Data Explorer.")
     st.stop()
 
-source_path = Path(source_value)
-if not source_path.is_file():
-    st.error(f"Source file not found: {source_path}")
-    st.stop()
+src_labels = list(file_sources.keys())
+active_src_val = st.session_state.get("dataset_source_path")
+default_idx = 0
+if active_src_val:
+    for idx, lbl in enumerate(src_labels):
+        if str(Path(file_sources[lbl]["path"]).resolve()) == str(Path(active_src_val).resolve()):
+            default_idx = idx
+            break
 
+c_sel, c_chk = st.columns([2.2, 1.0])
+chosen_label = c_sel.selectbox("Active Source File for Cleaning", src_labels, index=default_idx, key="clean_src_select")
+chunk_size = c_chk.selectbox(
+    "Chunk size",
+    [25_000, 50_000, 100_000, 200_000],
+    index=2,
+    format_func=lambda v: f"{v:,} rows",
+)
+
+entry = file_sources[chosen_label]
+source_path = Path(entry["path"])
+dataset_type = entry.get("dataset_type") or "generic"
 is_yoochoose = dataset_type in {"clicks", "buys", "test"}
-output_dir = PROJECT_DIR / "data" / "processed"
-output_path = output_dir / f"{source_path.stem}-cleaned.csv"
+input_header = entry.get("header", "infer")
+set_active_workspace(entry["workspace"])
 
-source_key = f"{source_path.resolve()}|{dataset_type}"
+output_dir = PROJECT_DIR / "data" / "processed"
+output_dir.mkdir(parents=True, exist_ok=True)
+out_stem = source_path.stem.replace("-cleaned", "")
+output_path = output_dir / f"{out_stem}-cleaned.csv"
+
+# Load bounded preview for dynamic schema discovery
+try:
+    if is_yoochoose and input_header == 0:
+        preview = pd.read_csv(source_path, nrows=5_000)
+    else:
+        from src.data_loader import load_dataset
+        preview = load_dataset(
+            source_path,
+            nrows=5_000,
+            dataset_type=dataset_type if is_yoochoose else None,
+        )
+except Exception as exc:
+    st.error(f"Could not read preview of `{source_path.name}`: {exc}")
+    st.stop()
+
+source_key = f"{source_path.resolve()}|{dataset_type}|{input_header}"
 if st.session_state.get("_dynamic_source_key") != source_key:
     st.session_state["_dynamic_source_key"] = source_key
     for key in ("dynamic_profile", "dynamic_clean_result", "dynamic_after_profile"):
         st.session_state.pop(key, None)
 
-# ------------------------------------------------------------------
-# 1. Overview
-# ------------------------------------------------------------------
-st.header("1. Dataset Overview")
-c1, c2, c3 = st.columns(3)
-c1.metric("Preview rows", f"{len(preview):,}")
-c2.metric("Columns", f"{len(preview.columns):,}")
-c3.metric("Source size", f"{source_path.stat().st_size / (1024 * 1024):.2f} MB")
-st.write(f"**Source file:** `{source_path.name}`")
-st.write(f"**Dataset mode:** {'YooChoose sample' if is_yoochoose else 'Generic upload'}")
+# Quick Source Strip
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Source File", source_path.name)
+m2.metric("Mode", f"YooChoose ({dataset_type})" if is_yoochoose else "Generic Dataset")
+m3.metric("Columns", f"{len(preview.columns):,}")
+m4.metric("File Size", f"{source_path.stat().st_size / (1024 * 1024):.2f} MB")
 
-chunk_size = st.selectbox(
-    "Chunk size",
-    [25_000, 50_000, 100_000, 200_000],
-    index=2,
-    format_func=lambda value: f"{value:,} rows",
-)
-
-# ------------------------------------------------------------------
-# 2. Full-source analysis
-# ------------------------------------------------------------------
-st.header("2. Full Dataset Quality Analysis")
-if st.button("Analyze Full Dataset", type="primary"):
-    progress = st.empty()
-    try:
-        with st.spinner("Scanning the complete source file..."):
-            profile = analyze_full_dataset(
-                source_path=source_path,
-                dataset_type=dataset_type,
-                chunksize=chunk_size,
-                progress_callback=lambda state: progress.info(
-                    f"Chunks: {state['chunks_processed']:,} | "
-                    f"Rows scanned: {state['rows_scanned']:,}"
-                ),
-            )
-        st.session_state["dynamic_profile"] = profile
-        for key in ("dynamic_clean_result", "dynamic_after_profile"):
-            st.session_state.pop(key, None)
-        progress.empty()
-        st.success("Full-source analysis completed.")
-    except Exception as exc:
-        progress.empty()
-        st.error(f"Analysis failed: {exc}")
-
-profile = st.session_state.get("dynamic_profile")
-if not profile:
-    st.info("Run full dataset analysis to see the report and cleaning options.")
-    st.stop()
-
-column_report = profile["column_report"]
-quality = report_from_profile(profile)
-
-st.subheader("Complete Dataset Quality Report")
-metrics = st.columns(4)
-metrics[0].metric("Total rows", f"{profile['total_rows']:,}")
-metrics[1].metric("Exact duplicate rows", f"{profile['duplicate_rows']:,}")
-metrics[2].metric("Chunks scanned", f"{profile['chunks_processed']:,}")
-metrics[3].metric("Quality score", f"{quality['metrics']['quality_score']}%")
-
-st.dataframe(column_report, hide_index=True, use_container_width=True)
-invalid_report = profile.get("invalid_report", pd.DataFrame())
-if isinstance(invalid_report, pd.DataFrame) and not invalid_report.empty:
-    st.caption("Invalid values detected")
-    st.dataframe(invalid_report, hide_index=True, use_container_width=True)
-
-st.download_button(
-    "Download quality report",
-    report_to_text(quality).encode("utf-8"),
-    file_name=f"{source_path.stem}-quality-report.md",
-    mime="text/markdown",
-)
-
-# Column controls are discovered dynamically from the preview schema.
+# Dynamically classify columns
 all_columns = list(preview.columns)
 id_columns = set(get_id_columns(preview))
 text_columns = [c for c in get_text_columns(preview) if c not in id_columns]
@@ -146,265 +130,305 @@ numeric_columns = [c for c in get_numeric_columns(preview, dataset_type) if c no
 non_id_columns = [c for c in all_columns if c not in id_columns]
 
 # ------------------------------------------------------------------
-# 3. Cleaning options
+# Organized 3-Step Tabs
 # ------------------------------------------------------------------
-st.header("3. Data Cleaning Operations")
-st.caption("Only selected operations are applied to the complete source.")
+tab_analyze, tab_clean, tab_results = st.tabs([
+    "Step 1 · Quality Analysis",
+    "Step 2 · Cleaning Operations",
+    "Step 3 · Results & Before/After",
+])
 
-with st.expander("A. Standardize Text"):
-    selected_text = st.multiselect("Text columns", text_columns)
-    text_operation = st.selectbox("Text operation", list(TEXT_OPERATIONS))
-    apply_text = st.checkbox("Apply text standardization")
-
-with st.expander("B. Replace Missing Symbols"):
-    placeholder_cols = st.multiselect(
-        "Columns to scan for placeholder symbols",
-        text_columns,
-        default=text_columns,
-    )
-    placeholder_values = st.text_input(
-        "Symbols (comma-separated)",
-        "N/A, NA, NaN, None, Missing, ?, Unknown, -",
-    )
-    apply_placeholders = st.checkbox(
-        "Replace selected symbols with missing values", value=True
-    )
-
-with st.expander("C. Handle Missing Values", expanded=True):
-    missing_rules = {}
-    missing_constants = {}
-    missing_report = (
-        column_report.loc[column_report["missing"] > 0]
-        if not column_report.empty and "missing" in column_report.columns
-        else pd.DataFrame()
-    )
-
-    if missing_report.empty:
-        st.success("No missing or common placeholder values were detected.")
-    else:
-        st.write("Choose a strategy for each column with missing values.")
-        for _, row in missing_report.iterrows():
-            col = row["column"]
-            is_num = col in numeric_columns
-            if col in id_columns:
-                st.caption(
-                    f"{col}: {int(row['missing']):,} missing — "
-                    "ID column; automatic imputation is disabled."
-                )
-                continue
-
-            choices = (
-                ["Keep", "Mean", "Median", "Mode", "Constant value", "Drop rows"]
-                if is_num
-                else ["Keep", "Mode", "Constant value", "Drop rows"]
-            )
-            choice = st.selectbox(
-                f"{col} — {int(row['missing']):,} missing ({row['missing_%']}%)",
-                choices,
-                key=f"dyn_missing_{col}",
-            )
-            missing_rules[col] = MISSING_STRATEGIES[choice]
-            if choice == "Constant value":
-                missing_constants[col] = st.text_input(
-                    f"Fill value for {col}",
-                    value="0" if is_num else "Unknown",
-                    key=f"dyn_constant_{col}",
-                )
-
-with st.expander("D. Convert Data Types"):
-    conversion_cols = st.multiselect("Columns to convert", non_id_columns)
-    conversion_type = st.selectbox("Convert selected columns to", list(CONVERSIONS))
-    apply_conversion = st.checkbox("Apply data type conversion")
-
-with st.expander("E. Replace Specific Values"):
-    replaceable_columns = [c for c in all_columns if c not in id_columns]
-    if replaceable_columns:
-        replace_col = st.selectbox("Column", replaceable_columns, key="dyn_replace_col")
-        replace_old = st.text_input("Existing value")
-        replace_new = st.text_input("Replacement value")
-        apply_replacement = st.checkbox("Apply this replacement")
-    else:
-        replace_col, replace_old, replace_new, apply_replacement = None, "", "", False
-        st.caption("No non-ID columns are available.")
-
-with st.expander("F. Handle Invalid Numeric Values"):
-    if numeric_columns:
-        invalid_col = st.selectbox("Numeric column", numeric_columns, key="dyn_invalid_col")
-        minimum = st.number_input("Minimum valid value", value=-1e12)
-        maximum = st.number_input("Maximum valid value", value=1e12)
-        apply_invalid = st.checkbox("Replace values outside this range with missing")
-    else:
-        invalid_col, minimum, maximum, apply_invalid = None, 0.0, 0.0, False
-        st.caption("No numeric columns were detected in the preview.")
-
-with st.expander("G. Detect / Handle Outliers (IQR)"):
-    if numeric_columns:
-        outlier_cols = st.multiselect("Numeric columns to inspect", numeric_columns)
-        if is_yoochoose:
-            st.info(
-                "YooChoose outliers are detection-only to preserve event and "
-                "purchase data. Values will not be clipped or removed."
-            )
-            outlier_action = "Keep and report"
-            st.selectbox(
-                "Outlier action",
-                ["Keep and report"],
-                disabled=True,
-            )
-        else:
-            outlier_action = st.selectbox("Outlier action", list(OUTLIER_ACTIONS))
-        iqr_factor = st.number_input("IQR multiplier", 0.1, 10.0, 1.5, step=0.1)
-        apply_outliers = st.checkbox("Apply outlier detection")
-    else:
-        outlier_cols, outlier_action, iqr_factor, apply_outliers = [], "Keep and report", 1.5, False
-        st.caption("No numeric columns were detected in the preview.")
-
-with st.expander("H. Remove Duplicates / Drop Columns"):
-    remove_duplicates = st.checkbox(
-        "Remove exact duplicate rows",
-        value=profile["duplicate_rows"] > 0,
-    )
-    if is_yoochoose:
-        st.info(
-            "YooChoose event columns are preserved to keep the dataset schema "
-            "usable for session-based recommendation."
-        )
-        drop_columns = []
-    else:
-        drop_columns = st.multiselect("Drop columns", non_id_columns)
-
-# ------------------------------------------------------------------
-# 4. Run cleaning
-# ------------------------------------------------------------------
-st.header("4. Run Cleaning")
-st.warning(
-    "Mean is calculated exactly while streaming. Median, mode, and IQR limits "
-    "are estimated from a bounded sample to control memory use."
-)
-
-if st.button("Run Selected Cleaning Operations", type="primary"):
-    if apply_invalid and minimum > maximum:
-        st.error("Minimum valid value must be less than or equal to maximum.")
-        st.stop()
-
-    options = {
-        "id_columns": sorted(id_columns),
-        "text": (
-            {c: TEXT_OPERATIONS[text_operation] for c in selected_text}
-            if apply_text else {}
-        ),
-        "replacements": (
-            {replace_col: {"old": replace_old, "new": replace_new}}
-            if apply_replacement and replace_col is not None and replace_old != ""
-            else {}
-        ),
-        "conversions": (
-            {c: CONVERSIONS[conversion_type] for c in conversion_cols}
-            if apply_conversion else {}
-        ),
-        "invalid_numeric": (
-            {invalid_col: {"min": minimum, "max": maximum}}
-            if apply_invalid and invalid_col is not None else {}
-        ),
-        "outliers": (
-            {
-                c: {
-                    "action": "keep" if is_yoochoose else OUTLIER_ACTIONS[outlier_action],
-                    "factor": iqr_factor,
-                }
-                for c in outlier_cols
-            }
-            if apply_outliers else {}
-        ),
-        "missing_constants": missing_constants,
-        "placeholder_columns": placeholder_cols if apply_placeholders else [],
-        "placeholder_values": [
-            value.strip().lower()
-            for value in placeholder_values.split(",")
-            if value.strip()
-        ],
-        "drop_columns": drop_columns,
-    }
-
-    progress = st.empty()
-    try:
-        with st.spinner("Cleaning the complete source file in chunks..."):
-            result = clean_full_dataset(
-                source_path=source_path,
-                dataset_type=dataset_type,
-                output_path=output_path,
-                chunksize=chunk_size,
-                remove_duplicates=remove_duplicates,
-                missing_rules=missing_rules,
-                progress_callback=lambda state: progress.info(
-                    f"Chunks processed: {state['chunks_processed']:,} | "
-                    f"Rows read: {state['input_rows']:,}"
-                ),
-                cleaning_options=options,
-            )
-        st.session_state["dynamic_clean_result"] = result
-        st.session_state.pop("dynamic_after_profile", None)
-        progress.empty()
-        st.success("Cleaning completed.")
-    except Exception as exc:
-        progress.empty()
-        st.error(f"Cleaning failed: {exc}")
-
-# ------------------------------------------------------------------
-# 5. Results and before/after comparison
-# ------------------------------------------------------------------
-result = st.session_state.get("dynamic_clean_result")
-if result:
-    st.header("5. Cleaning Results")
-    result_cols = st.columns(4)
-    result_cols[0].metric("Rows before", f"{result['input_rows']:,}")
-    result_cols[1].metric("Rows after", f"{result['output_rows']:,}")
-    result_cols[2].metric(
-        "Rows removed",
-        f"{result['input_rows'] - result['output_rows']:,}",
-    )
-    result_cols[3].metric("Duplicates removed", f"{result['duplicates_removed']:,}")
-    st.write(f"**Output:** `{result['output_path']}`")
-
-    for label, key, mime in (
-        ("Download cleaned dataset", "output_path", "text/csv"),
-        ("Download cleaning report", "report_path", "text/plain"),
-    ):
-        file_path = Path(result[key])
-        if file_path.is_file():
-            st.download_button(
-                label,
-                file_path.read_bytes(),
-                file_name=file_path.name,
-                mime=mime,
-            )
-
-    st.subheader("Quality Before vs. After")
-    if st.button("Analyze cleaned file and compare"):
+# ================= STEP 1: Quality Analysis =================
+with tab_analyze:
+    st.subheader("Full-Source Quality Profiling")
+    if st.button("🔍 Analyze Full Dataset", type="primary"):
         progress = st.empty()
         try:
-            with st.spinner("Scanning the cleaned file..."):
-                after_profile = analyze_full_dataset(
-                    source_path=result["output_path"],
+            with st.spinner("Scanning complete source file in chunks..."):
+                kwargs = {"header": 0} if (is_yoochoose and input_header == 0) else {}
+                profile = analyze_full_dataset(
+                    source_path=source_path,
                     dataset_type=dataset_type,
                     chunksize=chunk_size,
-                    # The cleaned output is written as a CSV WITH a header.
-                    # Raw YooChoose .dat files have no header, so override the
-                    # loader's default header=None for this comparison only.
-                    header=0,
-                    progress_callback=lambda state: progress.info(
-                        f"Chunks: {state['chunks_processed']:,} | "
-                        f"Rows scanned: {state['rows_scanned']:,}"
+                    progress_callback=lambda s: progress.info(
+                        f"Chunks: {s['chunks_processed']:,} | Rows scanned: {s['rows_scanned']:,}"
                     ),
+                    **kwargs,
                 )
-            st.session_state["dynamic_after_profile"] = after_profile
+            st.session_state["dynamic_profile"] = profile
+            for key in ("dynamic_clean_result", "dynamic_after_profile"):
+                st.session_state.pop(key, None)
             progress.empty()
+            st.success("Full-source quality analysis completed!")
         except Exception as exc:
             progress.empty()
-            st.error(f"Comparison failed: {exc}")
+            st.error(f"Analysis failed: {exc}")
 
-    after_profile = st.session_state.get("dynamic_after_profile")
-    if after_profile:
-        after_quality = report_from_profile(after_profile)
-        comparison = compare_metrics(quality["metrics"], after_quality["metrics"])
-        st.dataframe(comparison, use_container_width=True)
+    profile = st.session_state.get("dynamic_profile")
+    if profile:
+        column_report = profile["column_report"]
+        quality = report_from_profile(profile)
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Total Rows", f"{profile['total_rows']:,}")
+        k2.metric("Exact Duplicates", f"{profile['duplicate_rows']:,}")
+        k3.metric("Chunks Scanned", f"{profile['chunks_processed']:,}")
+        k4.metric("Quality Score", f"{quality['metrics']['quality_score']}%")
+
+        left_t, right_c = st.columns([1.25, 1.0])
+        with left_t:
+            st.dataframe(column_report, hide_index=True, use_container_width=True)
+        with right_c:
+            if not column_report.empty and "missing_%" in column_report.columns:
+                fig_m = px.bar(
+                    column_report,
+                    x="column",
+                    y="missing_%",
+                    text_auto=".1f",
+                    title="Missing Values (%) by Column",
+                )
+                fig_m.update_layout(height=320)
+                st.plotly_chart(fig_m, use_container_width=True)
+
+        invalid_report = profile.get("invalid_report", pd.DataFrame())
+        if isinstance(invalid_report, pd.DataFrame) and not invalid_report.empty:
+            st.caption("Invalid values detected")
+            st.dataframe(invalid_report, hide_index=True, use_container_width=True)
+
+        st.download_button(
+            "⬇️ Download Quality Report (Markdown)",
+            report_to_text(quality).encode("utf-8"),
+            file_name=f"{source_path.stem}-quality-report.md",
+            mime="text/markdown",
+        )
+    else:
+        st.info("Click **Analyze Full Dataset** above to inspect data quality before configuring cleaning rules.")
+
+# ================= STEP 2: Cleaning Operations =================
+with tab_clean:
+    profile = st.session_state.get("dynamic_profile")
+    column_report = profile["column_report"] if profile else pd.DataFrame()
+
+    st.subheader("Configure Cleaning Pipeline")
+    st.caption("Organize your rules by category — only enabled operations are applied to the full file.")
+
+    # Group 1: Text & Missing Values
+    sub_txt, sub_types, sub_out, sub_dups = st.tabs([
+        "Text & Missing",
+        "Types & Values",
+        "Invalid & Outliers",
+        "Duplicates & Columns",
+    ])
+
+    with sub_txt:
+        c_l, c_r = st.columns(2)
+        with c_l:
+            st.markdown("**Standardize Text**")
+            selected_text = st.multiselect("Text columns", text_columns, key="cl_txt_cols")
+            text_operation = st.selectbox("Text operation", list(TEXT_OPERATIONS), key="cl_txt_op")
+            apply_text = st.checkbox("Apply text standardization", key="cl_txt_apply")
+        with c_r:
+            st.markdown("**Replace Placeholder Symbols**")
+            placeholder_cols = st.multiselect("Columns to scan", text_columns, default=text_columns, key="cl_ph_cols")
+            placeholder_values = st.text_input("Symbols (comma-separated)", "N/A, NA, NaN, None, Missing, ?, Unknown, -", key="cl_ph_vals")
+            apply_placeholders = st.checkbox("Replace symbols with missing values", value=True, key="cl_ph_apply")
+
+        st.divider()
+        st.markdown("**Handle Missing Values**")
+        missing_rules: dict[str, str] = {}
+        missing_constants: dict[str, str] = {}
+        missing_report = (
+            column_report.loc[column_report["missing"] > 0]
+            if not column_report.empty and "missing" in column_report.columns
+            else pd.DataFrame()
+        )
+        if not profile:
+            st.caption("Run Step 1 (Quality Analysis) to auto-detect columns with missing values.")
+        elif missing_report.empty:
+            st.success("No missing or placeholder values detected.")
+        else:
+            for _, row in missing_report.iterrows():
+                col = row["column"]
+                is_num = col in numeric_columns
+                if col in id_columns:
+                    st.caption(f"`{col}`: {int(row['missing']):,} missing — ID column (auto-imputation disabled).")
+                    continue
+                choices = (
+                    ["Keep", "Mean", "Median", "Mode", "Constant value", "Drop rows"]
+                    if is_num else ["Keep", "Mode", "Constant value", "Drop rows"]
+                )
+                choice = st.selectbox(
+                    f"`{col}` — {int(row['missing']):,} missing ({row['missing_%']}%)",
+                    choices,
+                    key=f"cl_miss_{col}",
+                )
+                missing_rules[col] = MISSING_STRATEGIES[choice]
+                if choice == "Constant value":
+                    missing_constants[col] = st.text_input(
+                        f"Fill value for `{col}`",
+                        value="0" if is_num else "Unknown",
+                        key=f"cl_const_{col}",
+                    )
+
+    with sub_types:
+        c_l, c_r = st.columns(2)
+        with c_l:
+            st.markdown("**Convert Data Types**")
+            conversion_cols = st.multiselect("Columns to convert", non_id_columns, key="cl_conv_cols")
+            conversion_type = st.selectbox("Target type", list(CONVERSIONS), key="cl_conv_type")
+            apply_conversion = st.checkbox("Apply data type conversion", key="cl_conv_apply")
+        with c_r:
+            st.markdown("**Replace Specific Values**")
+            if non_id_columns:
+                replace_col = st.selectbox("Column", non_id_columns, key="cl_rep_col")
+                replace_old = st.text_input("Existing value", key="cl_rep_old")
+                replace_new = st.text_input("Replacement value", key="cl_rep_new")
+                apply_replacement = st.checkbox("Apply replacement", key="cl_rep_apply")
+            else:
+                replace_col, replace_old, replace_new, apply_replacement = None, "", "", False
+                st.caption("No non-ID columns available.")
+
+    with sub_out:
+        c_l, c_r = st.columns(2)
+        with c_l:
+            st.markdown("**Handle Invalid Numeric Values**")
+            if numeric_columns:
+                invalid_col = st.selectbox("Numeric column", numeric_columns, key="cl_inv_col")
+                minimum = st.number_input("Minimum valid value", value=-1e12, key="cl_inv_min")
+                maximum = st.number_input("Maximum valid value", value=1e12, key="cl_inv_max")
+                apply_invalid = st.checkbox("Replace out-of-range values with missing", key="cl_inv_apply")
+            else:
+                invalid_col, minimum, maximum, apply_invalid = None, 0.0, 0.0, False
+                st.caption("No numeric columns detected.")
+        with c_r:
+            st.markdown("**Detect / Handle Outliers (IQR)**")
+            if numeric_columns:
+                outlier_cols = st.multiselect("Numeric columns to inspect", numeric_columns, key="cl_out_cols")
+                if is_yoochoose:
+                    st.info("YooChoose outliers are detection-only to preserve event integrity.")
+                    outlier_action = "Keep and report"
+                    st.selectbox("Outlier action", ["Keep and report"], disabled=True, key="cl_out_act_dis")
+                else:
+                    outlier_action = st.selectbox("Outlier action", list(OUTLIER_ACTIONS), key="cl_out_act")
+                iqr_factor = st.number_input("IQR multiplier", 0.1, 10.0, 1.5, step=0.1, key="cl_iqr")
+                apply_outliers = st.checkbox("Apply outlier detection/handling", key="cl_out_apply")
+            else:
+                outlier_cols, outlier_action, iqr_factor, apply_outliers = [], "Keep and report", 1.5, False
+                st.caption("No numeric columns detected.")
+
+    with sub_dups:
+        remove_duplicates = st.checkbox(
+            "Remove exact duplicate rows",
+            value=bool(profile and profile["duplicate_rows"] > 0),
+            key="cl_dup_rem",
+        )
+        if is_yoochoose:
+            st.info("YooChoose event columns are preserved for session recommendation compatibility.")
+            drop_columns: list[str] = []
+        else:
+            drop_columns = st.multiselect("Drop columns", non_id_columns, key="cl_drop_cols")
+
+    st.divider()
+    if st.button("🚀 Run Selected Cleaning Operations", type="primary", use_container_width=True):
+        if apply_invalid and minimum > maximum:
+            st.error("Minimum valid value cannot be greater than maximum.")
+        else:
+            options = {
+                "id_columns": sorted(id_columns),
+                "text": {c: TEXT_OPERATIONS[text_operation] for c in selected_text} if apply_text else {},
+                "replacements": (
+                    {replace_col: {"old": replace_old, "new": replace_new}}
+                    if apply_replacement and replace_col is not None and replace_old != "" else {}
+                ),
+                "conversions": {c: CONVERSIONS[conversion_type] for c in conversion_cols} if apply_conversion else {},
+                "invalid_numeric": (
+                    {invalid_col: {"min": minimum, "max": maximum}}
+                    if apply_invalid and invalid_col is not None else {}
+                ),
+                "outliers": (
+                    {
+                        c: {"action": "keep" if is_yoochoose else OUTLIER_ACTIONS[outlier_action], "factor": iqr_factor}
+                        for c in outlier_cols
+                    }
+                    if apply_outliers else {}
+                ),
+                "missing_constants": missing_constants,
+                "placeholder_columns": placeholder_cols if apply_placeholders else [],
+                "placeholder_values": [v.strip().lower() for v in placeholder_values.split(",") if v.strip()],
+                "drop_columns": drop_columns,
+            }
+            progress = st.empty()
+            try:
+                with st.spinner("Cleaning full dataset in chunks..."):
+                    clean_kwargs = {"header": 0} if (is_yoochoose and input_header == 0) else {}
+                    result = clean_full_dataset(
+                        source_path=source_path,
+                        dataset_type=dataset_type,
+                        output_path=output_path,
+                        chunksize=chunk_size,
+                        remove_duplicates=remove_duplicates,
+                        missing_rules=missing_rules,
+                        progress_callback=lambda s: progress.info(
+                            f"Chunks: {s['chunks_processed']:,} | Rows read: {s['input_rows']:,}"
+                        ),
+                        cleaning_options=options,
+                        **clean_kwargs,
+                    )
+                st.session_state["dynamic_clean_result"] = result
+                st.session_state.pop("dynamic_after_profile", None)
+                progress.empty()
+                st.success(f"Cleaning finished! Saved to `{result['output_path']}`. Check **Step 3 · Results & Before/After**.")
+            except Exception as exc:
+                progress.empty()
+                st.error(f"Cleaning failed: {exc}")
+
+# ================= STEP 3: Results & Before/After =================
+with tab_results:
+    result = st.session_state.get("dynamic_clean_result")
+    if not result:
+        st.info("No cleaning run recorded yet for this source. Configure rules in **Step 2** and run cleaning.")
+    else:
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("Rows Before", f"{result['input_rows']:,}")
+        r2.metric("Rows After", f"{result['output_rows']:,}")
+        r3.metric("Rows Removed", f"{result['input_rows'] - result['output_rows']:,}")
+        r4.metric("Duplicates Removed", f"{result['duplicates_removed']:,}")
+        st.caption(f"Cleaned output: `{result['output_path']}`")
+
+        d_l, d_r = st.columns(2)
+        for col_box, label, key, mime in (
+            (d_l, "⬇️ Download Cleaned Dataset (CSV)", "output_path", "text/csv"),
+            (d_r, "⬇️ Download Cleaning Report (TXT)", "report_path", "text/plain"),
+        ):
+            fp = Path(result[key])
+            if fp.is_file():
+                col_box.download_button(label, fp.read_bytes(), file_name=fp.name, mime=mime, use_container_width=True)
+
+        st.divider()
+        st.subheader("Quality Before vs After")
+        if st.button("Compare Before vs After", type="primary"):
+            progress = st.empty()
+            try:
+                with st.spinner("Scanning cleaned file..."):
+                    after_profile = analyze_full_dataset(
+                        source_path=result["output_path"],
+                        dataset_type=dataset_type,
+                        chunksize=chunk_size,
+                        header=0,
+                        progress_callback=lambda s: progress.info(
+                            f"Chunks: {s['chunks_processed']:,} | Rows scanned: {s['rows_scanned']:,}"
+                        ),
+                    )
+                st.session_state["dynamic_after_profile"] = after_profile
+                progress.empty()
+            except Exception as exc:
+                progress.empty()
+                st.error(f"Comparison failed: {exc}")
+
+        before_profile = st.session_state.get("dynamic_profile")
+        after_profile = st.session_state.get("dynamic_after_profile")
+        if before_profile and after_profile:
+            q_before = report_from_profile(before_profile)
+            q_after = report_from_profile(after_profile)
+            comp_df = compare_metrics(q_before["metrics"], q_after["metrics"])
+            st.dataframe(comp_df, use_container_width=True)
