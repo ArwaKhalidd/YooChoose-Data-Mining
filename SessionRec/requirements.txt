@@ -2,7 +2,3 @@ pandas
 numpy
 plotly
 scipy
-streamlit
-openpyxl
-torch
-prefixspan
