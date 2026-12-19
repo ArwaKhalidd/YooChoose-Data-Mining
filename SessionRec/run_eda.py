@@ -4,7 +4,7 @@ from pathlib import Path
 import pandas as pd
 from src import eda, visualizations as viz
 
-DATA = Path("data/raw/clicks-sample.dat")
+DATA = Path("C:/Users/sh111/OneDrive/Documents/GitHub/YooChoose-Data-Mining/data/processed/clicks-sample-cleaned.csv")
 
 FIG, TAB = Path("outputs/eda/figures"), Path("outputs/eda/tables")   # فولدر جديد (مش reports) عشان مايتخلطش بتقارير الفريق
 FIG.mkdir(parents=True, exist_ok=True); TAB.mkdir(parents=True, exist_ok=True)

@@ -7,7 +7,7 @@ import pandas as pd
 from src import eda
 from src.feature_engineering import auto_feature_engineering, list_new_features
 
-DATA = Path("data/raw/clicks-sample.dat")
+DATA = Path("C:/Users/sh111/OneDrive/Documents/GitHub/YooChoose-Data-Mining/data/processed/clicks-sample-cleaned.csv")
 df = eda.prepare(eda.read_dataset(DATA))
 
 events, sess = auto_feature_engineering(df)
