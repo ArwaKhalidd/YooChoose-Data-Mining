@@ -88,7 +88,9 @@ class PatternRecommender:
                 scores[item] += confidence * length
 
         # Optional boost for items already seen in this session
-        if self.session_boost > 0:
+        session_boost = getattr(self, "session_boost", 0.0)
+        boost_decay = getattr(self, "boost_decay", BOOST_DECAY)
+        if session_boost > 0:
             seen = set()
 
             for steps_back, item in enumerate(
@@ -98,8 +100,8 @@ class PatternRecommender:
                     seen.add(item)
 
                     scores[item] += (
-                        self.session_boost
-                        * (self.boost_decay ** steps_back)
+                        session_boost
+                        * (boost_decay ** steps_back)
                     )
 
         return scores
@@ -195,14 +197,14 @@ class PopularityBaseline:
 
 
 class RecentItemsBaseline:
-    """Recommend unseen items from recent session patterns, then popular items."""
+    """Recommend most recent unique session items first, then popular items."""
 
     def __init__(self, popular_items):
         self.popular_items = popular_items
 
     def recommend(self, session_items, k=K):
         result = []
-        seen = set(session_items)
+        seen = set()
 
         for item in reversed(session_items):
             if item not in seen:
@@ -381,55 +383,60 @@ def run_recommender(folder=DEFAULT_OUTPUT):
 
         rules = build_rules(patterns)
 
-        for boost in GRID_SESSION_BOOST:
+        for exclude_seen in (False, True):
+            for boost in GRID_SESSION_BOOST:
 
-            model = PatternRecommender(
-                rules=rules,
-                popular_items=popular,
-                item2idx=item2idx,
-                exclude_seen=True,
-                session_boost=boost,
-                boost_decay=BOOST_DECAY
-            )
-
-            res = evaluate(model, val, K, "last")
-
-            row = {
-                "min_support_frac": frac,
-                "min_support_sessions": min_support,
-                "session_boost": boost,
-                "n_patterns": len(patterns),
-                **res
-            }
-
-            tuning.append(row)
-
-            print(
-                f"[val] minsup={frac} "
-                f"(={min_support} sessions) "
-                f"boost={boost} "
-                f"patterns={len(patterns)} "
-                f"Hit@{K}={res[f'HitRate@{K}']:.4f} "
-                f"MRR@{K}={res[f'MRR@{K}']:.4f}"
-            )
-
-            if (
-                best is None
-                or res[f"MRR@{K}"] > best[0]
-            ):
-                best = (
-                    res[f"MRR@{K}"],
-                    frac,
-                    boost,
-                    model
+                model = PatternRecommender(
+                    rules=rules,
+                    popular_items=popular,
+                    item2idx=item2idx,
+                    exclude_seen=exclude_seen,
+                    session_boost=boost,
+                    boost_decay=BOOST_DECAY
                 )
 
-    _, best_frac, best_boost, best_model = best
+                res = evaluate(model, val, K, "last")
+
+                row = {
+                    "min_support_frac": frac,
+                    "min_support_sessions": min_support,
+                    "exclude_seen": exclude_seen,
+                    "session_boost": boost,
+                    "n_patterns": len(patterns),
+                    **res
+                }
+
+                tuning.append(row)
+
+                print(
+                    f"[val] minsup={frac} "
+                    f"(={min_support} sessions) "
+                    f"exclude_seen={exclude_seen} "
+                    f"boost={boost} "
+                    f"patterns={len(patterns)} "
+                    f"Hit@{K}={res[f'HitRate@{K}']:.4f} "
+                    f"MRR@{K}={res[f'MRR@{K}']:.4f}"
+                )
+
+                if (
+                    best is None
+                    or res[f"MRR@{K}"] > best[0]
+                ):
+                    best = (
+                        res[f"MRR@{K}"],
+                        frac,
+                        exclude_seen,
+                        boost,
+                        model
+                    )
+
+    _, best_frac, best_exclude_seen, best_boost, best_model = best
 
     # Evaluate selected model on test
     results = {
         "best_params": {
             "min_support_frac": best_frac,
+            "exclude_seen": best_exclude_seen,
             "session_boost": best_boost,
             "boost_decay": BOOST_DECAY,
             "max_pattern_len": MAX_PATTERN_LEN

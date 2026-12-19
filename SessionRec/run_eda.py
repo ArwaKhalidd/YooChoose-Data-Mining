@@ -4,9 +4,11 @@ from pathlib import Path
 import pandas as pd
 from src import eda, visualizations as viz
 
-DATA = Path("C:/Users/sh111/OneDrive/Documents/GitHub/YooChoose-Data-Mining/data/processed/clicks-sample-cleaned.csv")
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA = BASE_DIR / "data" / "processed" / "clicks-sample-cleaned.csv"
 
-FIG, TAB = Path("outputs/eda/figures"), Path("outputs/eda/tables")   # فولدر جديد (مش reports) عشان مايتخلطش بتقارير الفريق
+FIG = Path(__file__).resolve().parent / "outputs" / "eda" / "figures"
+TAB = Path(__file__).resolve().parent / "outputs" / "eda" / "tables"   # فولدر جديد (مش reports) عشان مايتخلطش بتقارير الفريق
 FIG.mkdir(parents=True, exist_ok=True); TAB.mkdir(parents=True, exist_ok=True)
 
 df = eda.prepare(eda.read_dataset(DATA))

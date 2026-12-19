@@ -1,0 +1,72 @@
+{
+  "k": 10,
+  "best_model": {
+    "model": "Rank-Fusion Ensemble",
+    "HitRate@10": 0.5831638877592518,
+    "Recall@10": 0.5831638877592518,
+    "MRR@10": 0.36123541730640635,
+    "n_cases": 17213,
+    "eval_seconds": 13.57
+  },
+  "comparison": [
+    {
+      "model": "Rank-Fusion Ensemble",
+      "HitRate@10": 0.5831638877592518,
+      "Recall@10": 0.5831638877592518,
+      "MRR@10": 0.36123541730640635,
+      "n_cases": 17213,
+      "eval_seconds": 13.57
+    },
+    {
+      "model": "Pattern Recommender (PrefixSpan)",
+      "HitRate@10": 0.5674780689014117,
+      "Recall@10": 0.5674780689014117,
+      "MRR@10": 0.3572482361522584,
+      "n_cases": 17213,
+      "eval_seconds": 0.23
+    },
+    {
+      "model": "GRU (Deep Learning)",
+      "HitRate@10": 0.5637018532504502,
+      "Recall@10": 0.5637018532504502,
+      "MRR@10": 0.3478900222146574,
+      "n_cases": 17213,
+      "eval_seconds": 12.33
+    },
+    {
+      "model": "Recent Items Baseline",
+      "HitRate@10": 0.38226921512810086,
+      "Recall@10": 0.38226921512810086,
+      "MRR@10": 0.31141715056633995,
+      "n_cases": 17213,
+      "eval_seconds": 0.05
+    },
+    {
+      "model": "Popularity Baseline",
+      "HitRate@10": 0.02957067332829838,
+      "Recall@10": 0.02957067332829838,
+      "MRR@10": 0.00901429705676495,
+      "n_cases": 17213,
+      "eval_seconds": 7.39
+    }
+  ],
+  "ensemble_weights": {
+    "pattern_weight": 0.5,
+    "gru_weight": 0.5
+  },
+  "pattern_rule_coverage": 0.9654,
+  "observations": [
+    "Best overall model on test MRR@10: Rank-Fusion Ensemble (MRR@10=0.3612, Recall@10=0.5832).",
+    "Deep Learning vs Sequential Pattern Mining: Pattern Recommender leads by 0.0094 in MRR@10.",
+    "Ensemble weights selected on validation: pattern=0.50, gru=0.50 (test MRR@10=0.3612).",
+    "Pattern Recommender vs Popularity Baseline: +0.3482 MRR@10 (confirms mined sequential rules contribute beyond popularity fallback).",
+    "Sequential rule coverage on test sessions: 16617/17213 (96.5%) matched >= 1 mined PrefixSpan rule."
+  ],
+  "limitations": [
+    "Cold-start / unseen items: validation and test sessions drop items absent from training.",
+    "Sequence truncation: GRU only attends to the most recent 20 items.",
+    "PrefixSpan scalability: sequential rules are capped at max length 3 to keep mining tractable.",
+    "Rank-only fusion: Reciprocal Rank Fusion ignores raw confidence/logit magnitudes across models.",
+    "Implicit click feedback only: buys/price/dwell-time signals are not fed into the next-item ranker."
+  ]
+}
