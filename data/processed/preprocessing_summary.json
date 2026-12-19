@@ -1,0 +1,21 @@
+{
+  "raw_events": 500000,
+  "raw_sessions": 126580,
+  "filtered_events": 472007,
+  "filtered_sessions": 114932,
+  "n_items": 8462,
+  "train_sessions": 80452,
+  "val_sessions": 17222,
+  "test_sessions": 17213,
+  "train_events": 329650,
+  "val_events": 73353,
+  "test_events": 68702,
+  "train_period": [
+    "2014-04-01 03:00:36.990000+00:00",
+    "2014-04-06 12:12:06.134000+00:00"
+  ],
+  "test_period": [
+    "2014-04-07 05:44:03.765000+00:00",
+    "2014-04-08 02:59:32.762000+00:00"
+  ]
+}
