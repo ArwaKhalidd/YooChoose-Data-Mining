@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import hashlib
+
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -39,6 +41,7 @@ TEXT_OPERATIONS = {
     "Title Case": "title",
 }
 CONVERSIONS = {"Numeric": "numeric", "String": "string", "Datetime": "datetime"}
+MISSING_LABELS = {v: k for k, v in MISSING_STRATEGIES.items()}
 OUTLIER_ACTIONS = {
     "Keep and report": "keep",
     "Clip to IQR limits": "clip",
@@ -110,6 +113,7 @@ except Exception as exc:
     st.stop()
 
 source_key = f"{source_path.resolve()}|{dataset_type}|{input_header}"
+src_tag = hashlib.md5(source_key.encode("utf-8")).hexdigest()[:8]  # keeps widget state per source
 if st.session_state.get("_dynamic_source_key") != source_key:
     st.session_state["_dynamic_source_key"] = source_key
     for key in ("dynamic_profile", "dynamic_clean_result", "dynamic_after_profile"):
@@ -205,36 +209,65 @@ with tab_analyze:
         st.info("Click **Analyze Full Dataset** above to inspect data quality before configuring cleaning rules.")
 
 # ================= STEP 2: Cleaning Operations =================
+def _grid_selects(columns, choices, prefix, default=None, n_cols=3, fmt=None):
+    """Render one dropdown per column (in a grid) and return {column: chosen label}."""
+    picked: dict[str, str] = {}
+    if not columns:
+        return picked
+    grid = st.columns(n_cols)
+    for i, col in enumerate(columns):
+        idx = choices.index(default) if default in choices else 0
+        picked[col] = grid[i % n_cols].selectbox(
+            f"`{col}`", choices, index=idx, key=f"{src_tag}_{prefix}_{col}", format_func=fmt or (lambda v: v),
+        )
+    return picked
+
+
 with tab_clean:
     profile = st.session_state.get("dynamic_profile")
     column_report = profile["column_report"] if profile else pd.DataFrame()
 
     st.subheader("Configure Cleaning Pipeline")
-    st.caption("Organize your rules by category — only enabled operations are applied to the full file.")
+    st.caption(
+        "Every operation is a dropdown. Leave a column on its default (**No change / Keep**) to skip it — "
+        "only the operations you pick are applied to the full file."
+    )
 
-    # Group 1: Text & Missing Values
-    sub_txt, sub_types, sub_out, sub_dups = st.tabs([
-        "Text & Missing",
-        "Types & Values",
-        "Invalid & Outliers",
-        "Duplicates & Columns",
+    sub_txt, sub_miss, sub_types, sub_inv, sub_out, sub_dups = st.tabs([
+        "1 · Text",
+        "2 · Missing Values",
+        "3 · Types & Replace",
+        "4 · Invalid Values",
+        "5 · Outliers",
+        "6 · Duplicates & Columns",
     ])
 
+    # ---- 1. Text -------------------------------------------------
     with sub_txt:
-        c_l, c_r = st.columns(2)
-        with c_l:
-            st.markdown("**Standardize Text**")
-            selected_text = st.multiselect("Text columns", text_columns, key="cl_txt_cols")
-            text_operation = st.selectbox("Text operation", list(TEXT_OPERATIONS), key="cl_txt_op")
-            apply_text = st.checkbox("Apply text standardization", key="cl_txt_apply")
-        with c_r:
-            st.markdown("**Replace Placeholder Symbols**")
-            placeholder_cols = st.multiselect("Columns to scan", text_columns, default=text_columns, key="cl_ph_cols")
-            placeholder_values = st.text_input("Symbols (comma-separated)", "N/A, NA, NaN, None, Missing, ?, Unknown, -", key="cl_ph_vals")
-            apply_placeholders = st.checkbox("Replace symbols with missing values", value=True, key="cl_ph_apply")
+        st.markdown("**Standardize text — choose an operation for each text column**")
+        if text_columns:
+            text_plan = _grid_selects(text_columns, ["No change"] + list(TEXT_OPERATIONS), "txt")
+        else:
+            text_plan = {}
+            st.caption("No text columns detected.")
 
         st.divider()
-        st.markdown("**Handle Missing Values**")
+        st.markdown("**Placeholder symbols (e.g. N/A, ?, -)**")
+        p1, p2 = st.columns([1, 2])
+        placeholder_mode = p1.selectbox(
+            "Action", ["Replace with missing values", "Leave as is"], key=f"{src_tag}_ph_mode",
+        )
+        placeholder_values = p2.text_input(
+            "Symbols (comma-separated)", "N/A, NA, NaN, None, Missing, ?, Unknown, -", key=f"{src_tag}_ph_vals",
+        )
+        placeholder_cols = st.multiselect(
+            "Columns to scan", text_columns, default=text_columns, key=f"{src_tag}_ph_cols",
+        )
+        apply_placeholders = placeholder_mode == "Replace with missing values"
+
+    # ---- 2. Missing ----------------------------------------------
+    with sub_miss:
+        st.markdown("**Handle missing values — choose a strategy for each affected column**")
         missing_rules: dict[str, str] = {}
         missing_constants: dict[str, str] = {}
         missing_report = (
@@ -243,7 +276,7 @@ with tab_clean:
             else pd.DataFrame()
         )
         if not profile:
-            st.caption("Run Step 1 (Quality Analysis) to auto-detect columns with missing values.")
+            st.info("Run **Step 1 · Quality Analysis** first to detect columns with missing values.")
         elif missing_report.empty:
             st.success("No missing or placeholder values detected.")
         else:
@@ -257,105 +290,135 @@ with tab_clean:
                     ["Keep", "Mean", "Median", "Mode", "Constant value", "Drop rows"]
                     if is_num else ["Keep", "Mode", "Constant value", "Drop rows"]
                 )
-                choice = st.selectbox(
+                cm1, cm2 = st.columns([2, 1])
+                choice = cm1.selectbox(
                     f"`{col}` — {int(row['missing']):,} missing ({row['missing_%']}%)",
                     choices,
-                    key=f"cl_miss_{col}",
+                    key=f"{src_tag}_miss_{col}",
                 )
                 missing_rules[col] = MISSING_STRATEGIES[choice]
                 if choice == "Constant value":
-                    missing_constants[col] = st.text_input(
-                        f"Fill value for `{col}`",
-                        value="0" if is_num else "Unknown",
-                        key=f"cl_const_{col}",
+                    missing_constants[col] = cm2.text_input(
+                        "Fill value", value="0" if is_num else "Unknown", key=f"{src_tag}_const_{col}",
                     )
 
+    # ---- 3. Types & replace --------------------------------------
     with sub_types:
-        c_l, c_r = st.columns(2)
-        with c_l:
-            st.markdown("**Convert Data Types**")
-            conversion_cols = st.multiselect("Columns to convert", non_id_columns, key="cl_conv_cols")
-            conversion_type = st.selectbox("Target type", list(CONVERSIONS), key="cl_conv_type")
-            apply_conversion = st.checkbox("Apply data type conversion", key="cl_conv_apply")
-        with c_r:
-            st.markdown("**Replace Specific Values**")
-            if non_id_columns:
-                replace_col = st.selectbox("Column", non_id_columns, key="cl_rep_col")
-                replace_old = st.text_input("Existing value", key="cl_rep_old")
-                replace_new = st.text_input("Replacement value", key="cl_rep_new")
-                apply_replacement = st.checkbox("Apply replacement", key="cl_rep_apply")
-            else:
-                replace_col, replace_old, replace_new, apply_replacement = None, "", "", False
-                st.caption("No non-ID columns available.")
+        st.markdown("**Convert data types — choose a target type for each column**")
+        conv_plan = _grid_selects(non_id_columns, ["No change"] + list(CONVERSIONS), "conv")
 
+        st.divider()
+        st.markdown("**Replace a specific value**")
+        r1, r2, r3 = st.columns(3)
+        replace_col = r1.selectbox("Column", ["— None —"] + non_id_columns, key=f"{src_tag}_rep_col")
+        replace_old = r2.text_input("Existing value", key=f"{src_tag}_rep_old", disabled=(replace_col == "— None —"))
+        replace_new = r3.text_input("Replacement value", key=f"{src_tag}_rep_new", disabled=(replace_col == "— None —"))
+
+    # ---- 4. Invalid numeric --------------------------------------
+    with sub_inv:
+        st.markdown("**Invalid numeric values — choose an action for each numeric column**")
+        invalid_plan: dict[str, dict[str, float]] = {}
+        if not numeric_columns:
+            st.caption("No numeric columns detected.")
+        else:
+            for col in numeric_columns:
+                iv1, iv2, iv3 = st.columns([1.3, 1, 1])
+                act = iv1.selectbox(
+                    f"`{col}`", ["No check", "Set out-of-range to missing"], key=f"{src_tag}_inv_{col}",
+                )
+                if act != "No check":
+                    series = pd.to_numeric(preview[col], errors="coerce").dropna()
+                    lo_default = float(series.min()) if not series.empty else 0.0
+                    hi_default = float(series.max()) if not series.empty else 0.0
+                    lo = iv2.number_input("Min valid", value=lo_default, key=f"{src_tag}_inv_min_{col}")
+                    hi = iv3.number_input("Max valid", value=hi_default, key=f"{src_tag}_inv_max_{col}")
+                    invalid_plan[col] = {"min": lo, "max": hi}
+
+    # ---- 5. Outliers ---------------------------------------------
     with sub_out:
-        c_l, c_r = st.columns(2)
-        with c_l:
-            st.markdown("**Handle Invalid Numeric Values**")
-            if numeric_columns:
-                invalid_col = st.selectbox("Numeric column", numeric_columns, key="cl_inv_col")
-                minimum = st.number_input("Minimum valid value", value=-1e12, key="cl_inv_min")
-                maximum = st.number_input("Maximum valid value", value=1e12, key="cl_inv_max")
-                apply_invalid = st.checkbox("Replace out-of-range values with missing", key="cl_inv_apply")
+        st.markdown("**Outliers (IQR rule) — choose an action for each numeric column**")
+        outlier_plan: dict[str, str] = {}
+        if not numeric_columns:
+            st.caption("No numeric columns detected.")
+            iqr_factor = 1.5
+        else:
+            if is_yoochoose:
+                st.info("YooChoose outliers are detection-only to preserve event integrity.")
+                out_choices = ["No detection", "Keep and report"]
             else:
-                invalid_col, minimum, maximum, apply_invalid = None, 0.0, 0.0, False
-                st.caption("No numeric columns detected.")
-        with c_r:
-            st.markdown("**Detect / Handle Outliers (IQR)**")
-            if numeric_columns:
-                outlier_cols = st.multiselect("Numeric columns to inspect", numeric_columns, key="cl_out_cols")
-                if is_yoochoose:
-                    st.info("YooChoose outliers are detection-only to preserve event integrity.")
-                    outlier_action = "Keep and report"
-                    st.selectbox("Outlier action", ["Keep and report"], disabled=True, key="cl_out_act_dis")
-                else:
-                    outlier_action = st.selectbox("Outlier action", list(OUTLIER_ACTIONS), key="cl_out_act")
-                iqr_factor = st.number_input("IQR multiplier", 0.1, 10.0, 1.5, step=0.1, key="cl_iqr")
-                apply_outliers = st.checkbox("Apply outlier detection/handling", key="cl_out_apply")
-            else:
-                outlier_cols, outlier_action, iqr_factor, apply_outliers = [], "Keep and report", 1.5, False
-                st.caption("No numeric columns detected.")
+                out_choices = ["No detection"] + list(OUTLIER_ACTIONS)
+            iqr_factor = st.selectbox(
+                "IQR multiplier", [1.0, 1.5, 2.0, 3.0], index=1, key=f"{src_tag}_iqr",
+            )
+            outlier_plan = _grid_selects(numeric_columns, out_choices, "out")
 
+    # ---- 6. Duplicates & columns ---------------------------------
     with sub_dups:
-        remove_duplicates = st.checkbox(
-            "Remove exact duplicate rows",
-            value=bool(profile and profile["duplicate_rows"] > 0),
-            key="cl_dup_rem",
+        dup_default = 1 if (profile and profile["duplicate_rows"] > 0) else 0
+        dup_choice = st.selectbox(
+            "Exact duplicate rows",
+            ["Keep duplicates", "Remove exact duplicates"],
+            index=dup_default,
+            key=f"{src_tag}_dup",
         )
+        remove_duplicates = dup_choice == "Remove exact duplicates"
+
+        st.divider()
+        st.markdown("**Columns — keep or drop each column**")
         if is_yoochoose:
             st.info("YooChoose event columns are preserved for session recommendation compatibility.")
-            drop_columns: list[str] = []
+            drop_plan: dict[str, str] = {}
         else:
-            drop_columns = st.multiselect("Drop columns", non_id_columns, key="cl_drop_cols")
+            drop_plan = _grid_selects(non_id_columns, ["Keep", "Drop"], "drop", n_cols=4)
+
+    # ---- Plan summary --------------------------------------------
+    plan_rows = []
+    plan_rows += [("Text", c, op) for c, op in text_plan.items() if op != "No change"]
+    plan_rows += [("Missing", c, MISSING_LABELS.get(r, r)) for c, r in missing_rules.items() if r != "keep"]
+    plan_rows += [("Type", c, f"→ {t}") for c, t in conv_plan.items() if t != "No change"]
+    if replace_col != "— None —" and replace_old != "":
+        plan_rows.append(("Replace", replace_col, f"'{replace_old}' → '{replace_new}'"))
+    plan_rows += [("Invalid", c, f"keep in [{v['min']}, {v['max']}]") for c, v in invalid_plan.items()]
+    plan_rows += [("Outliers", c, a) for c, a in outlier_plan.items() if a != "No detection"]
+    if remove_duplicates:
+        plan_rows.append(("Duplicates", "(all rows)", "Remove exact duplicates"))
+    plan_rows += [("Columns", c, "Drop") for c, a in drop_plan.items() if a == "Drop"]
+    if apply_placeholders and placeholder_cols:
+        plan_rows.append(("Text", f"{len(placeholder_cols)} column(s)", "Placeholder symbols → missing"))
 
     st.divider()
+    st.markdown("**Selected operations**")
+    if plan_rows:
+        st.dataframe(
+            pd.DataFrame(plan_rows, columns=["Category", "Column", "Operation"]),
+            hide_index=True,
+            use_container_width=True,
+        )
+    else:
+        st.caption("Nothing selected yet — the cleaned file would be an unchanged copy of the source.")
+
     if st.button("🚀 Run Selected Cleaning Operations", type="primary", use_container_width=True):
-        if apply_invalid and minimum > maximum:
-            st.error("Minimum valid value cannot be greater than maximum.")
+        bad_range = [c for c, v in invalid_plan.items() if v["min"] > v["max"]]
+        if bad_range:
+            st.error(f"Minimum cannot be greater than maximum for: {', '.join(bad_range)}")
         else:
             options = {
                 "id_columns": sorted(id_columns),
-                "text": {c: TEXT_OPERATIONS[text_operation] for c in selected_text} if apply_text else {},
+                "text": {c: TEXT_OPERATIONS[op] for c, op in text_plan.items() if op != "No change"},
                 "replacements": (
                     {replace_col: {"old": replace_old, "new": replace_new}}
-                    if apply_replacement and replace_col is not None and replace_old != "" else {}
+                    if replace_col != "— None —" and replace_old != "" else {}
                 ),
-                "conversions": {c: CONVERSIONS[conversion_type] for c in conversion_cols} if apply_conversion else {},
-                "invalid_numeric": (
-                    {invalid_col: {"min": minimum, "max": maximum}}
-                    if apply_invalid and invalid_col is not None else {}
-                ),
-                "outliers": (
-                    {
-                        c: {"action": "keep" if is_yoochoose else OUTLIER_ACTIONS[outlier_action], "factor": iqr_factor}
-                        for c in outlier_cols
-                    }
-                    if apply_outliers else {}
-                ),
+                "conversions": {c: CONVERSIONS[t] for c, t in conv_plan.items() if t != "No change"},
+                "invalid_numeric": invalid_plan,
+                "outliers": {
+                    c: {"action": "keep" if is_yoochoose else OUTLIER_ACTIONS.get(a, "keep"), "factor": float(iqr_factor)}
+                    for c, a in outlier_plan.items() if a != "No detection"
+                },
                 "missing_constants": missing_constants,
                 "placeholder_columns": placeholder_cols if apply_placeholders else [],
                 "placeholder_values": [v.strip().lower() for v in placeholder_values.split(",") if v.strip()],
-                "drop_columns": drop_columns,
+                "drop_columns": [c for c, a in drop_plan.items() if a == "Drop"],
             }
             progress = st.empty()
             try:

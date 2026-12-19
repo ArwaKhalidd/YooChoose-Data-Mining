@@ -10,8 +10,8 @@ from pages._helpers import (
     REPORT_DIR,
     SESSIONREC_TABLES,
     get_active_workspace,
-    get_available_datasets,
     load_entry_dataframe,
+    render_workspace_selector,
     set_active_workspace,
 )
 from report_generator import (
@@ -26,23 +26,13 @@ st.caption(
     "and auto-generated PDF/Markdown reports for ANY active dataset workspace."
 )
 
-datasets = get_available_datasets()
 active_df = None
 active_name = "Active Workspace"
-if datasets:
-    ws_options = {label: entry["workspace"] for label, entry in datasets.items()}
-    ws_labels = list(ws_options.keys())
-    cur_ws, _ = get_active_workspace()
-    default_idx = 0
-    for idx, lbl in enumerate(ws_labels):
-        if ws_options[lbl].resolve() == cur_ws.resolve():
-            default_idx = idx
-            break
-    chosen_ds = st.selectbox("Active Dataset Workspace", ws_labels, index=default_idx, key="exp_ws_selector")
-    set_active_workspace(ws_options[chosen_ds])
-    active_name = chosen_ds
+selected_entry = render_workspace_selector("exp_ws_selector")
+if selected_entry:
+    active_name = selected_entry["label"]
     try:
-        active_df = load_entry_dataframe(datasets[chosen_ds], nrows=100_000)
+        active_df = load_entry_dataframe(selected_entry, nrows=100_000)
     except Exception:
         active_df = None
 
@@ -84,7 +74,7 @@ with c_pdf:
         try:
             with st.spinner("Generating multi-page PDF report..."):
                 out_pdf = (
-                    REPORT_DIR / "yoochoose_full_report.pdf"
+                    REPORT_DIR / "full_report.pdf"
                     if ws_dir.resolve() == PROCESSED_DIR.resolve()
                     else ws_dir / pdf_filename
                 )
@@ -96,7 +86,7 @@ with c_pdf:
 
     pdf_bytes = st.session_state.get(f"pdf_bytes_{ws_dir.name}")
     default_pdf = (
-        REPORT_DIR / "yoochoose_full_report.pdf"
+        REPORT_DIR / "full_report.pdf"
         if ws_dir.resolve() == PROCESSED_DIR.resolve()
         else ws_dir / pdf_filename
     )
@@ -133,7 +123,7 @@ clean_res = st.session_state.get("dynamic_clean_result")
 cleaned_active_path = (
     Path(clean_res["output_path"])
     if isinstance(clean_res, dict) and clean_res.get("output_path")
-    else ws_dir / "clicks-sample-cleaned.csv"
+    else next(iter(sorted(ws_dir.glob("*-cleaned.csv"))), ws_dir / "cleaned.csv")
 )
 
 d1, d2, d3 = st.columns(3)

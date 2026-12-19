@@ -37,6 +37,32 @@ st.set_page_config(
 )
 
 
+def _enter_with_file(saved_path: Path, dataset_type: str = "generic") -> None:
+    """Register a file on disk as the active dataset and enter the app."""
+    from pages._helpers import WORKSPACES_ROOT, slugify
+    from src.data_loader import load_dataset
+
+    preview_loaded = load_dataset(
+        saved_path, nrows=10_000, dataset_type=None if dataset_type == "generic" else dataset_type
+    )
+    if preview_loaded.empty:
+        st.error("The selected dataset has no rows.")
+        return
+    st.session_state.update(
+        data=preview_loaded.copy(deep=True),
+        dataset_type=dataset_type,
+        data_is_preview=True,
+        dataset_source_path=str(saved_path.resolve()),
+        dataset_source_name=saved_path.name,
+        dataset_source_is_full=True,
+        app_entered=True,
+    )
+    set_active_workspace(WORKSPACES_ROOT / slugify(saved_path.name))
+    for k in ("dynamic_profile", "dynamic_clean_result", "dynamic_after_profile", "_dynamic_source_key"):
+        st.session_state.pop(k, None)
+    st.rerun()
+
+
 def render_landing_gate() -> None:
     """Dark, distraction-free landing page for uploading any dataset before entering the app."""
     st.markdown(
@@ -123,14 +149,28 @@ def render_landing_gate() -> None:
                 except Exception as exc:
                     st.error(f"Could not load uploaded file: {exc}")
 
+        previous = sorted(
+            [p for p in UPLOAD_DIR.iterdir() if p.suffix.lower() in {".csv", ".tsv", ".txt", ".dat", ".xlsx", ".xls"}],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if previous:
+            st.markdown("<div class='landing-sub' style='margin:1rem 0 0.3rem'>or continue with a previous upload</div>", unsafe_allow_html=True)
+            prev_name = st.selectbox("Previously uploaded datasets", [p.name for p in previous], key="landing_prev")
+            if st.button("Open Selected Dataset →", use_container_width=True, key="landing_enter_prev"):
+                try:
+                    _enter_with_file(UPLOAD_DIR / prev_name)
+                except Exception as exc:
+                    st.error(f"Could not open dataset: {exc}")
+
 
 def render_dashboard() -> None:
     """Render a dynamic executive Dashboard adapting to any active dataset."""
     st.title("📊 Dynamic Data Analysis & Recommendation Dashboard")
     st.caption(
-        "Follow the pipeline in order from the sidebar: Data Cleaning → Data Explorer → "
-        "EDA & Visualizations → Preprocessing & Features → ML & Mining Models → "
-        "Model Comparison → Recommendation Engine → Export & PDF Reports."
+        "Works with any dataset. Follow the 8-stage workflow from the sidebar: 1. Dashboard → 2. Data Explorer → "
+        "3. Data Cleaning → 4. EDA → 5. Visualization → 6. Preprocessing → "
+        "7. Machine Learning (Training, Comparison & Recommendation) → 8. Export & Download."
     )
 
     datasets = get_available_datasets()
@@ -162,26 +202,36 @@ def render_dashboard() -> None:
     # 1. Dynamic KPIs
     # ------------------------------------------------------------------
     st.subheader("1. Key Performance Indicators (KPIs)")
-    if is_session_ready and roles["session_guess"] == "session_id" and roles["item_guess"] == "item_id":
+    total_cells = max(1, df_preview.shape[0] * df_preview.shape[1])
+    missing_pct = df_preview.isna().sum().sum() / total_cells * 100
+    dup_rows = int(df_preview.duplicated().sum())
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Rows (loaded)", f"{len(df_preview):,}")
+    k2.metric("Columns", f"{df_preview.shape[1]:,}")
+    k3.metric("Numeric / Categorical", f"{len(roles['numeric'])} / {len(roles['categorical'])}")
+    k4.metric("Missing Cells", f"{missing_pct:.2f}%")
+    k5.metric("Duplicate Rows", f"{dup_rows:,}")
+
+    if is_session_ready and roles["session_guess"] != roles["item_guess"]:
         try:
             eda = load_sessionrec_module("eda")
-            kpis = eda.dataset_kpis(eda.prepare(df_preview))
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Events (loaded)", f"{kpis['Total events']:,}")
-            k2.metric("Sessions", f"{kpis['Number of sessions']:,}")
-            k3.metric("Unique Items", f"{kpis['Unique items']:,}")
-            k4.metric("Avg Events / Session", f"{kpis['Avg events / session']}")
+            mapped = pd.DataFrame({
+                "session_id": df_preview[roles["session_guess"]],
+                "item_id": df_preview[roles["item_guess"]],
+                "timestamp": df_preview[roles["time_guess"]],
+            })
+            kpis = eda.dataset_kpis(eda.prepare(mapped))
+            s1, s2, s3, s4 = st.columns(4)
+            s1.metric("Events (session view)", f"{kpis['Total events']:,}")
+            s2.metric("Sessions", f"{kpis['Number of sessions']:,}")
+            s3.metric("Unique Items", f"{kpis['Unique items']:,}")
+            s4.metric("Avg Events / Session", f"{kpis['Avg events / session']}")
+            st.caption(
+                f"Session KPIs use auto-detected columns: session=`{roles['session_guess']}`, "
+                f"item=`{roles['item_guess']}`, time=`{roles['time_guess']}` (adjust in Preprocessing)."
+            )
         except Exception:
-            is_session_ready = False
-
-    if not (is_session_ready and roles["session_guess"] == "session_id"):
-        total_cells = max(1, df_preview.shape[0] * df_preview.shape[1])
-        missing_pct = df_preview.isna().sum().sum() / total_cells * 100
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Rows (loaded)", f"{len(df_preview):,}")
-        k2.metric("Columns", f"{df_preview.shape[1]:,}")
-        k3.metric("Numeric / Categorical", f"{len(roles['numeric'])} / {len(roles['categorical'])}")
-        k4.metric("Missing Cells", f"{missing_pct:.2f}%")
+            pass
 
     # Modeling KPIs (either Session Recommendation or Tabular ML)
     if comp:
@@ -256,6 +306,13 @@ def render_dashboard() -> None:
                 f"Auto-detected session candidates -> Session: `{roles['session_guess']}`, "
                 f"Item: `{roles['item_guess']}`, Time: `{roles['time_guess']}`"
             )
+        dtype_df = pd.DataFrame({
+            "Role": ["Numeric", "Categorical", "Datetime"],
+            "Columns": [len(roles["numeric"]), len(roles["categorical"]), len(roles["datetime"])],
+        })
+        fig_roles = px.pie(dtype_df, names="Role", values="Columns", hole=0.5, title="Column Roles")
+        fig_roles.update_layout(height=260, margin=dict(t=40, b=0))
+        st.plotly_chart(fig_roles, use_container_width=True)
         st.dataframe(df_preview.head(8), use_container_width=True)
 
     st.divider()
@@ -295,22 +352,23 @@ def render_dashboard() -> None:
     st.divider()
 
     # ------------------------------------------------------------------
-    # 4. Pipeline Navigation (in Notebook Order)
+    # 4. Pipeline Navigation (8 Required Sections)
     # ------------------------------------------------------------------
-    st.subheader("4. Quick Navigation (Notebook Order)")
+    st.subheader("4. Quick Navigation")
     q1, q2, q3, q4 = st.columns(4)
     with q1:
-        st.page_link("pages/Data_Cleaning.py", label="1. 🧹 Data Cleaning", use_container_width=True)
         st.page_link("pages/Data_Explorer.py", label="2. 🔍 Data Explorer", use_container_width=True)
+        st.page_link("pages/Data_Cleaning.py", label="3. 🧹 Data Cleaning", use_container_width=True)
     with q2:
-        st.page_link("pages/EDA_Visualizations.py", label="3. 📈 EDA & Visualizations", use_container_width=True)
-        st.page_link("pages/Preprocessing.py", label="4. ⚙️ Preprocessing & Features", use_container_width=True)
+        st.page_link("pages/EDA_Visualizations.py", label="4. 📈 Exploratory Data Analysis", use_container_width=True)
+        st.page_link("pages/Visualization.py", label="5. 📊 Visualization", use_container_width=True)
     with q3:
-        st.page_link("pages/ML_Models.py", label="5. 🧠 ML & Mining Models", use_container_width=True)
-        st.page_link("pages/Model_Comparison.py", label="6. 🏆 Model Comparison", use_container_width=True)
+        st.page_link("pages/Preprocessing.py", label="6. ⚙️ Data Preprocessing", use_container_width=True)
+        st.page_link("pages/ML_Models.py", label="7. 🧠 Machine Learning", use_container_width=True)
     with q4:
-        st.page_link("pages/Recommendation.py", label="7. 🎯 Recommendation Engine", use_container_width=True)
-        st.page_link("pages/Export_Reports.py", label="8. 📥 Export & PDF Reports", use_container_width=True)
+        st.page_link("pages/Model_Comparison.py", label="🏆 Model Comparison", use_container_width=True)
+        st.page_link("pages/Recommendation.py", label="🎯 Recommendation Engine", use_container_width=True)
+        st.page_link("pages/Export_Reports.py", label="8. 📥 Export & Download", use_container_width=True)
 
 
 # ------------------------------------------------------------------
@@ -321,27 +379,28 @@ if not st.session_state.get("app_entered", False):
     st.stop()
 
 # ------------------------------------------------------------------
-# Navigation & Sidebar Workspace Status (Notebook Order)
+# Navigation & Sidebar Workspace Status (8 Sections)
 # ------------------------------------------------------------------
 pages = {
-    "Overview": [
-        st.Page(render_dashboard, title="Dashboard", icon="📊", default=True),
+    "1 · Overview": [
+        st.Page(render_dashboard, title="1. Dashboard", icon="📊", default=True),
     ],
-    "1 · Cleaning & Exploration": [
-        st.Page("pages/Data_Cleaning.py", title="Data Cleaning", icon="🧹"),
-        st.Page("pages/Data_Explorer.py", title="Data Explorer", icon="🔍"),
+    "2–3 · Data": [
+        st.Page("pages/Data_Explorer.py", title="2. Data Explorer", icon="🔍"),
+        st.Page("pages/Data_Cleaning.py", title="3. Data Cleaning", icon="🧹"),
     ],
-    "2 · EDA & Feature Engineering": [
-        st.Page("pages/EDA_Visualizations.py", title="EDA & Visualizations", icon="📈"),
-        st.Page("pages/Preprocessing.py", title="Preprocessing & Features", icon="⚙️"),
+    "4–6 · Analysis & Prep": [
+        st.Page("pages/EDA_Visualizations.py", title="4. Exploratory Data Analysis", icon="📈"),
+        st.Page("pages/Visualization.py", title="5. Visualization", icon="📊"),
+        st.Page("pages/Preprocessing.py", title="6. Data Preprocessing", icon="⚙️"),
     ],
-    "3 · Mining, Deep Learning & Recs": [
-        st.Page("pages/ML_Models.py", title="ML & Mining Models", icon="🧠"),
+    "7 · Machine Learning": [
+        st.Page("pages/ML_Models.py", title="7. Model Training", icon="🧠"),
         st.Page("pages/Model_Comparison.py", title="Model Comparison", icon="🏆"),
-        st.Page("pages/Recommendation.py", title="Recommendation Engine", icon="🎯"),
+        st.Page("pages/Recommendation.py", title="Prediction / Recommendations", icon="🎯"),
     ],
-    "4 · Export & Reports": [
-        st.Page("pages/Export_Reports.py", title="Export & PDF Reports", icon="📥"),
+    "8 · Export": [
+        st.Page("pages/Export_Reports.py", title="8. Export & Download", icon="📥"),
     ],
 }
 

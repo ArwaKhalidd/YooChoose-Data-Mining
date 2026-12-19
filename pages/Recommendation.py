@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import random
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
 from pages._helpers import (
     PROCESSED_DIR,
     get_active_workspace,
-    get_available_datasets,
     load_gru_model_cached,
     load_mining_tables_cached,
     load_pattern_model_cached,
     load_processed_sessions_cached,
     read_json_safe,
+    render_workspace_selector,
     set_active_workspace,
 )
 from src.ensemble import RankFusionEnsemble
@@ -25,18 +27,7 @@ st.caption(
     "select a session, inspect viewed items & metadata, pick a model, and generate Top-K recommendations."
 )
 
-datasets = get_available_datasets()
-if datasets:
-    ws_options = {label: entry["workspace"] for label, entry in datasets.items()}
-    ws_labels = list(ws_options.keys())
-    cur_ws, _ = get_active_workspace()
-    default_idx = 0
-    for idx, lbl in enumerate(ws_labels):
-        if ws_options[lbl].resolve() == cur_ws.resolve():
-            default_idx = idx
-            break
-    chosen_ds = st.selectbox("Active Dataset Workspace", ws_labels, index=default_idx, key="rec_ws_selector")
-    set_active_workspace(ws_options[chosen_ds])
+render_workspace_selector("rec_ws_selector")
 
 ws_dir, model_dir = get_active_workspace()
 st.caption(f"Workspace directory: `{ws_dir}`")
@@ -80,7 +71,6 @@ def _load_item_metadata(workspace_str: str) -> dict[str, dict]:
     return {}
 
 
-from pathlib import Path
 item_meta = _load_item_metadata(str(ws_dir))
 
 

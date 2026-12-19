@@ -7,8 +7,8 @@ import streamlit as st
 
 from pages._helpers import (
     get_active_workspace,
-    get_available_datasets,
     read_json_safe,
+    render_workspace_selector,
     run_dynamic_evaluation,
     set_active_workspace,
 )
@@ -19,18 +19,7 @@ st.caption(
     "and/or Tabular ML models (Classification / Regression) for the active dataset workspace."
 )
 
-datasets = get_available_datasets()
-if datasets:
-    ws_options = {label: entry["workspace"] for label, entry in datasets.items()}
-    ws_labels = list(ws_options.keys())
-    cur_ws, _ = get_active_workspace()
-    default_idx = 0
-    for idx, lbl in enumerate(ws_labels):
-        if ws_options[lbl].resolve() == cur_ws.resolve():
-            default_idx = idx
-            break
-    chosen_ds = st.selectbox("Active Dataset Workspace", ws_labels, index=default_idx, key="comp_ws_selector")
-    set_active_workspace(ws_options[chosen_ds])
+render_workspace_selector("comp_ws_selector")
 
 ws_dir, model_dir = get_active_workspace()
 st.caption(f"Workspace directory: `{ws_dir}`")

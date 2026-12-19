@@ -21,6 +21,8 @@ PROCESSED_DIR = PROJECT_DIR / "data" / "processed"
 MODEL_DIR = PROJECT_DIR / "models"
 REPORT_DIR = PROJECT_DIR / "reports"
 SAMPLE_DIR = PROJECT_DIR / "data" / "sample"
+UPLOAD_DIR = PROJECT_DIR / "data" / "raw" / "uploads"
+SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".txt", ".dat", ".xlsx", ".xls"}
 WORKSPACES_ROOT = PROCESSED_DIR / "workspaces"
 SESSIONREC_SRC = PROJECT_DIR / "SessionRec" / "src"
 SESSIONREC_TABLES = PROJECT_DIR / "SessionRec" / "outputs" / "eda" / "tables"
@@ -116,9 +118,24 @@ def get_available_datasets() -> dict[str, dict[str, Any]]:
             "workspace": WORKSPACES_ROOT / slugify(str(sname)),
         }
 
+    # Any previously uploaded file (generic datasets) stays available after switching.
+    known_paths = {
+        str(Path(e["path"]).resolve()) for e in options.values() if e.get("kind") == "file"
+    }
+    if UPLOAD_DIR.is_dir():
+        for up in sorted(UPLOAD_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if up.suffix.lower() in SUPPORTED_EXTENSIONS and str(up.resolve()) not in known_paths:
+                options[f"Uploaded File ({up.name})"] = {
+                    "kind": "file",
+                    "path": up,
+                    "dataset_type": "generic",
+                    "header": "infer",
+                    "workspace": WORKSPACES_ROOT / slugify(up.name),
+                }
+
     clicks_clean = PROCESSED_DIR / "clicks-sample-cleaned.csv"
     if clicks_clean.is_file():
-        options["Default YooChoose Clicks (clicks-sample-cleaned.csv)"] = {
+        options["Built-in Sample: Clicks (clicks-sample-cleaned.csv)"] = {
             "kind": "file",
             "path": clicks_clean,
             "dataset_type": "clicks",
@@ -128,7 +145,7 @@ def get_available_datasets() -> dict[str, dict[str, Any]]:
 
     buys_clean = PROCESSED_DIR / "buys-sample-cleaned.csv"
     if buys_clean.is_file():
-        options["Default YooChoose Buys (buys-sample-cleaned.csv)"] = {
+        options["Built-in Sample: Buys (buys-sample-cleaned.csv)"] = {
             "kind": "file",
             "path": buys_clean,
             "dataset_type": "buys",
@@ -245,6 +262,28 @@ def get_active_workspace() -> tuple[Path, Path]:
 
 def set_active_workspace(workspace_dir: Path) -> None:
     st.session_state["active_workspace_dir"] = str(Path(workspace_dir))
+
+
+def render_workspace_selector(key: str, label: str = "Active Dataset Workspace") -> dict[str, Any] | None:
+    """
+    Shared dataset/workspace dropdown used by every page. Keeps the choice in sync
+    across pages and returns the selected dataset entry (or None if nothing is loaded).
+    """
+    datasets = get_available_datasets()
+    if not datasets:
+        return None
+    labels = list(datasets.keys())
+    cur_ws, _ = get_active_workspace()
+    default_idx = 0
+    for idx, lbl in enumerate(labels):
+        if Path(datasets[lbl]["workspace"]).resolve() == cur_ws.resolve():
+            default_idx = idx
+            break
+    chosen = st.selectbox(label, labels, index=default_idx, key=key)
+    set_active_workspace(datasets[chosen]["workspace"])
+    entry = dict(datasets[chosen])
+    entry["label"] = chosen
+    return entry
 
 
 def run_dynamic_session_preprocessing(
@@ -537,8 +576,14 @@ def load_mining_tables_cached(workspace_str: str = str(PROCESSED_DIR)):
 
 def pipeline_status(workspace_dir: Path = PROCESSED_DIR, model_dir: Path = MODEL_DIR) -> dict[str, bool]:
     """Return readiness flags for major pipeline artifacts in the active workspace."""
+    clean_res = st.session_state.get("dynamic_clean_result")
+    cleaned_ready = bool(
+        isinstance(clean_res, dict)
+        and clean_res.get("output_path")
+        and Path(clean_res["output_path"]).is_file()
+    ) or any(PROCESSED_DIR.glob("*-cleaned.csv"))
     return {
-        "Cleaned Clicks": (PROCESSED_DIR / "clicks-sample-cleaned.csv").is_file(),
+        "Cleaned Dataset": cleaned_ready,
         "Preprocessed Splits": (workspace_dir / "sessions.pkl").is_file(),
         "Sequential Rules": (workspace_dir / "rules.pkl").is_file(),
         "Pattern Recommender": (workspace_dir / "pattern_recommender.pkl").is_file(),
