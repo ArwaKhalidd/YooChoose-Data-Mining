@@ -1,0 +1,18 @@
+
+DATASET_OVERVIEW
+{'rows': 1000, 'columns': 4}
+
+MISSING_VALUES
+{'category': 1000}
+
+DUPLICATES
+0
+
+INVALID_VALUES
+{}
+
+OUTLIERS
+{'category': 0}
+
+QUALITY_SCORE
+87.5
