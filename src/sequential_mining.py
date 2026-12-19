@@ -14,10 +14,7 @@ Sequential Pattern Mining باستخدام PrefixSpan على sessions الـ tra
 """
 
 import pickle
-<<<<<<< Updated upstream
-=======
 import sys
->>>>>>> Stashed changes
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -25,20 +22,13 @@ from pathlib import Path
 import pandas as pd
 from prefixspan import PrefixSpan
 
-<<<<<<< Updated upstream
-from src.preprocessing import DEFAULT_OUTPUT, load_processed
-
-# ========================= Settings =========================
-MIN_SUPPORT_FRAC = 0.0005   # الـ pattern لازم يظهر في 0.05% من الـ sessions (حوالي 40 session)
-=======
 # يخلّي الملف يشتغل حتى لو اتشغّل مباشرة (زرار Run) مش بـ python -m
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.preprocessing import DEFAULT_OUTPUT, load_processed
 
 # ========================= Settings =========================
-MIN_SUPPORT_FRAC = 0.00003   # الحد الأدنى فعلياً session 2 (أحسن قيمة طلعت على الـ validation)
->>>>>>> Stashed changes
+MIN_SUPPORT_FRAC = 0.00003
 MAX_PATTERN_LEN = 3         # أقصى طول للـ pattern (أكبر من كده بطيء جدًا ومش بيفيد كتير)
 TOP_K_PER_RULE = 20         # أقصى عدد next-items محفوظين لكل antecedent
 
