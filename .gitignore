@@ -1,0 +1,27 @@
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# IDE
+.vscode/
+.idea/
+
+# Temporary files
+*.log
+*.tmp
+
+# Uploaded user datasets
+data/raw/uploads/
+
+# Generated processed files
+data/processed/
+
+# Original large datasets
+data/raw/*.dat
