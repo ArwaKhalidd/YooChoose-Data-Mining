@@ -1,0 +1,20 @@
+FULL DATASET CLEANING REPORT
+================================
+Source: buys-sample.dat
+Output: buys-sample-cleaned.csv
+Rows before: 15,911
+Rows after: 15,911
+Rows removed overall: 0
+Chunks processed: 1
+Exact duplicates removed: 0
+Placeholder values normalized: 0
+Invalid timestamps detected: 0
+Rows removed for missing IDs: 0
+Rows removed by selected missing rules: 0
+Invalid numeric values: 0
+Negative numeric values (reported only): 0
+Outliers detected (IQR): 0
+Rows removed as outliers: 0
+Dropped columns: none
+
+The original source file was not modified.

@@ -1,0 +1,20 @@
+FULL DATASET CLEANING REPORT
+================================
+Source: clicks-sample.dat
+Output: clicks-sample-cleaned.csv
+Rows before: 500,001
+Rows after: 500,000
+Rows removed overall: 1
+Chunks processed: 6
+Exact duplicates removed: 1
+Placeholder values normalized: 500,001
+Invalid timestamps detected: 0
+Rows removed for missing IDs: 0
+Rows removed by selected missing rules: 0
+Invalid numeric values: 0
+Negative numeric values (reported only): 0
+Outliers detected (IQR): 0
+Rows removed as outliers: 0
+Dropped columns: none
+
+The original source file was not modified.
