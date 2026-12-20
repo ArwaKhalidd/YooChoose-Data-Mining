@@ -2,7 +2,8 @@
 data_cleaning.py - Unified data cleaning engine.
 
 1. In-memory DataFrame cleaning and quality helpers.
-2. Full source-file profiling/cleaning in chunks (CSV/TXT/TSV/DAT/Excel).
+2. Full source-file summary (dataset_info / describe style) and cleaning in chunks
+   (CSV/TXT/TSV/DAT/Excel).
 3. YooChoose-specific rules, applied only when dataset_type is clicks/buys/test.
 
 The original source file is never modified.
@@ -22,12 +23,13 @@ from pandas.api import types as pdt
 from src.data_loader import YOOCHOOSE_COLUMNS, is_id_column, load_dataset_in_chunks
 
 PLACEHOLDERS = {"", "?", "na", "n/a", "nan", "null", "none", "unknown", "-"}
+UNDEFINED_LABEL = "undefined"   # YooChoose category 0 is labelled, not treated as missing
 SAMPLE_LIMIT = 100_000       # max values kept per column for median / IQR / mode
 SAMPLE_PER_CHUNK = 5_000     # random values taken from every chunk
 LOG_KEYS = (
-    "placeholder_values", "invalid_timestamps", "missing_id_rows", "missing_rule_rows",
-    "invalid_numeric_values", "negative_numeric_values", "outliers_detected",
-    "outlier_rows_removed",
+    "placeholder_values", "category_zero_replaced", "invalid_timestamps", "missing_id_rows",
+    "missing_rule_rows", "invalid_numeric_values", "negative_numeric_values",
+    "outliers_detected", "outlier_rows_removed",
 )
 TEXT_OPERATIONS = {
     "lowercase": lambda v: v.str.lower(),
@@ -54,8 +56,13 @@ def _parse_timestamp(series):
 
 
 def _is_category_zero(name, dataset_type):
-    """YooChoose: category 0 means 'unknown category'."""
+    """YooChoose: category 0 means 'unknown category' (labelled 'undefined')."""
     return dataset_type in ("clicks", "test") and str(name).lower() == "category"
+
+
+def _category_zero_mask(series):
+    """True where a category value is 0 (works for text and numeric columns)."""
+    return series.astype("string").str.strip().eq("0").fillna(False).astype(bool)
 
 
 def _placeholder_mask(series, placeholders=PLACEHOLDERS, zero_is_missing=False):
@@ -179,11 +186,13 @@ def auto_convert_dtypes(df, exclude_columns=None, threshold=0.90):
 
 
 def detect_missing(df, dataset_type=None):
-    """Missing cells per column, including placeholder text (and YooChoose category 0)."""
+    """
+    Missing cells per column, including placeholder text.
+    YooChoose category 0 is NOT missing: it is labelled 'undefined' during cleaning.
+    """
     def missing(col):
         series = df[col]
-        placeholder = (_placeholder_mask(series, PLACEHOLDERS, _is_category_zero(col, dataset_type))
-                       if _is_text(series) else False)
+        placeholder = _placeholder_mask(series, PLACEHOLDERS) if _is_text(series) else False
         return int((series.isna() | placeholder).sum())
 
     counts = pd.Series({col: missing(col) for col in df.columns}, dtype="int64")
@@ -337,14 +346,17 @@ def clean_dataset(df, options=None):
         result = replace_placeholders(result)
         log.append(f"Converted {int(result.isna().sum().sum()) - before:,} placeholder values to missing.")
 
+    # YooChoose rule: category 0 is labelled 'undefined' (it is NOT treated as missing).
+    keep_as_text = []
     if "category" in result.columns and _is_category_zero("category", dataset_type):
-        zero = result["category"].astype("string").str.strip().eq("0").fillna(False)
-        result.loc[zero, "category"] = pd.NA
-        if zero.sum():
-            log.append(f"YooChoose rule: treated {int(zero.sum()):,} category 0 values as missing.")
+        zero = _category_zero_mask(result["category"])
+        result["category"] = result["category"].astype("string")
+        result.loc[zero, "category"] = UNDEFINED_LABEL
+        keep_as_text = ["category"]      # stops auto-convert from turning 'undefined' back into NaN
+        log.append(f"YooChoose rule: labelled {int(zero.sum()):,} category 0 values as '{UNDEFINED_LABEL}'.")
 
     if settings["auto_convert"]:
-        result = auto_convert_dtypes(result, exclude_columns=ids)
+        result = auto_convert_dtypes(result, exclude_columns=ids + keep_as_text)
         log.append("Automatically converted suitable data types (IDs protected).")
 
     if dataset_type in YOOCHOOSE_COLUMNS and "timestamp" in result.columns:
@@ -421,7 +433,8 @@ def detect_yoochoose_issues(df, dataset_type=None):
         if col in df.columns:
             rows.append((col, "Missing identifiers", int(df[col].isna().sum())))
     if "category" in df.columns and _is_category_zero("category", dataset_type):
-        rows.append(("category", "Placeholder category 0", int(df["category"].astype("string").eq("0").sum())))
+        rows.append(("category", f"Category 0 (labelled '{UNDEFINED_LABEL}' in cleaning)",
+                     int(_category_zero_mask(df["category"]).sum())))
     if dataset_type == "buys":
         for col in ("price", "quantity"):
             if col in df.columns:
@@ -515,7 +528,10 @@ class _DuplicateTracker:
 
 def analyze_full_dataset(source_path, dataset_type="generic", chunksize=100_000,
                          progress_callback=None, extra_id_columns=None, **read_kwargs):
-    """Scan the complete source in chunks: rows, missing, placeholders, invalid, duplicates."""
+    """
+    Scan the complete source in chunks and build a dataset_info / describe-style summary:
+    rows, dtypes, missing, placeholders, invalid values, duplicates.
+    """
     source_path = _check_source(source_path, chunksize)
     totals = {"total_rows": 0, "chunks_processed": 0, "duplicate_rows": 0}
     columns, invalid = {}, {}
@@ -534,8 +550,15 @@ def analyze_full_dataset(source_path, dataset_type="generic", chunksize=100_000,
                 missing = series.isna()
                 entry["missing"] += int(missing.sum())
                 if _is_text(series):
-                    placeholder = _placeholder_mask(series, PLACEHOLDERS, _is_category_zero(col, dataset_type))
+                    placeholder = _placeholder_mask(series, PLACEHOLDERS)
                     entry["placeholders"] += int((placeholder & ~missing).sum())
+
+                # YooChoose category 0 is reported separately (it is not missing).
+                if _is_category_zero(col, dataset_type):
+                    zero_count = int(_category_zero_mask(series).sum())
+                    if zero_count:
+                        key = (col, f"Category 0 (labelled '{UNDEFINED_LABEL}' in cleaning)")
+                        invalid[key] = invalid.get(key, 0) + zero_count
 
             for _, row in detect_invalid_values(chunk, extra_id_columns).iterrows():
                 key = (row["column"], row["issue"])
@@ -620,7 +643,7 @@ def _collect_global_stats(source_path, dataset_type, chunksize, missing_rules, o
 def _clean_chunk(frame, dataset_type, missing_rules, options=None, stats=None):
     """
     Apply the selected operations to one chunk.
-    Order: placeholders -> YooChoose typing -> text -> replacements -> conversions
+    Order: placeholders / category 0 -> YooChoose typing -> text -> replacements -> conversions
            -> invalid ranges -> missing values -> outliers -> YooChoose required fields.
     """
     options, stats = options or {}, stats or {}
@@ -629,15 +652,30 @@ def _clean_chunk(frame, dataset_type, missing_rules, options=None, stats=None):
     yoochoose = dataset_type in YOOCHOOSE_COLUMNS
 
     # 1. Trim text and normalise placeholders in the selected columns.
+    #    YooChoose category 0 is labelled 'undefined' (not treated as missing).
     selected = set(options.get("placeholder_columns", result.columns))
     placeholders = set(options.get("placeholder_values", PLACEHOLDERS))
     for col in get_text_columns(result):
         raw_values = result[col].astype("string")
-        values = raw_values if col in ids else raw_values.str.strip()
-        mask = _placeholder_mask(values, placeholders if col in selected else set(),
-                                 _is_category_zero(col, dataset_type))
-        log["placeholder_values"] += int(mask.sum())
-        result[col] = values.mask(mask, pd.NA)
+    values = raw_values if col in ids else raw_values.str.strip()
+
+    mask = _placeholder_mask(
+        values,
+        placeholders if col in selected else set()
+    )
+
+    log["placeholder_values"] += int(mask.sum())
+    result[col] = values.mask(mask, pd.NA)
+
+
+    # YooChoose category 0 handling (works for numeric and text columns)
+    if "category" in result.columns and _is_category_zero("category", dataset_type):
+        zero = _category_zero_mask(result["category"])
+
+    result["category"] = result["category"].astype("string")
+    result.loc[zero, "category"] = UNDEFINED_LABEL
+
+    log["category_zero_replaced"] += int(zero.sum())
 
     # 2. YooChoose typing (timestamp + purchase attributes).
     if yoochoose and "timestamp" in result.columns:
@@ -673,8 +711,8 @@ def _clean_chunk(frame, dataset_type, missing_rules, options=None, stats=None):
     # 5. Missing-value strategies chosen per column.
     constants = options.get("missing_constants", {})
     for col, rule in (missing_rules or {}).items():
-        # IDs are protected, and YooChoose category 0 is kept as missing.
-        # Category values are not imputed for clicks/test datasets.
+        # IDs are protected. The category column of clicks/test is never imputed:
+        # category 0 is already labelled 'undefined' and the rest stays as-is.
         if (
             col not in result.columns
             or col in ids
@@ -735,6 +773,7 @@ _REPORT_FIELDS = (
     ("Chunks processed", "chunks_processed"),
     ("Exact duplicates removed", "duplicates_removed"),
     ("Placeholder values normalized", "placeholder_values"),
+    (f"Category 0 values labelled '{UNDEFINED_LABEL}'", "category_zero_replaced"),
     ("Invalid timestamps detected", "invalid_timestamps"),
     ("Rows removed for missing IDs", "missing_id_rows"),
     ("Rows removed by selected missing rules", "missing_rule_rows"),
