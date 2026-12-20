@@ -22,8 +22,7 @@ from src.data_cleaning import (
     get_numeric_columns,
     get_text_columns,
 )
-from src.data_quality import compare_metrics, report_from_profile, report_to_text
-
+from src.data_quality import compare_metrics
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
 MISSING_STRATEGIES = {
@@ -47,7 +46,84 @@ OUTLIER_ACTIONS = {
     "Clip to IQR limits": "clip",
     "Drop rows containing outliers": "drop_rows",
 }
+def get_metrics_from_analysis(analysis):
+    """Calculate quality metrics from the chunk-based analysis result."""
+    column_report = analysis["column_report"]
 
+    rows = int(analysis["total_rows"])
+    columns = len(column_report)
+
+    missing_cells = (
+        int(column_report["missing"].sum())
+        if not column_report.empty else 0
+    )
+
+    duplicates = int(analysis["duplicate_rows"])
+
+    invalid_report = analysis.get("invalid_report", pd.DataFrame())
+    invalid_values = (
+        int(invalid_report["count"].sum())
+        if not invalid_report.empty else 0
+    )
+
+    total_cells = rows * columns
+
+    completeness = (
+        100 * (total_cells - missing_cells) / total_cells
+        if total_cells else 100
+    )
+
+    uniqueness = (
+        100 * (rows - duplicates) / rows
+        if rows else 100
+    )
+
+    quality_score = round((completeness + uniqueness) / 2, 2)
+
+    return {
+        "rows": rows,
+        "columns": columns,
+        "missing_cells": missing_cells,
+        "duplicates": duplicates,
+        "invalid_values": invalid_values,
+        "completeness": round(completeness, 2),
+        "uniqueness": round(uniqueness, 2),
+        "quality_score": quality_score,
+    }
+
+
+def analysis_report_to_text(analysis):
+    """Convert chunk-based analysis results into a Markdown report."""
+    metrics = get_metrics_from_analysis(analysis)
+
+    report = [
+        "# Dataset Quality Report",
+        "",
+        f"- Total rows: {metrics['rows']:,}",
+        f"- Total columns: {metrics['columns']:,}",
+        f"- Exact duplicates: {metrics['duplicates']:,}",
+        f"- Missing cells: {metrics['missing_cells']:,}",
+        f"- Invalid values detected: {metrics['invalid_values']:,}",
+        f"- Completeness: {metrics['completeness']}%",
+        f"- Uniqueness: {metrics['uniqueness']}%",
+        f"- Quality Score: {metrics['quality_score']}%",
+        "",
+        "## Column Report",
+        "",
+        analysis["column_report"].to_markdown(index=False),
+    ]
+
+    invalid_report = analysis.get("invalid_report", pd.DataFrame())
+
+    if not invalid_report.empty:
+        report += [
+            "",
+            "## Invalid Values",
+            "",
+            invalid_report.to_markdown(index=False),
+        ]
+
+    return "\n".join(report)
 st.title("🧹 Data Quality & Cleaning")
 st.caption(
     "Structured 3-step full-source cleaning workflow powered by chunked processing "
@@ -171,13 +247,13 @@ with tab_analyze:
     profile = st.session_state.get("dynamic_profile")
     if profile:
         column_report = profile["column_report"]
-        quality = report_from_profile(profile)
+        quality = get_metrics_from_analysis(profile)
 
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Total Rows", f"{profile['total_rows']:,}")
         k2.metric("Exact Duplicates", f"{profile['duplicate_rows']:,}")
         k3.metric("Chunks Scanned", f"{profile['chunks_processed']:,}")
-        k4.metric("Quality Score", f"{quality['metrics']['quality_score']}%")
+        k4.metric("Quality Score", f"{quality['quality_score']}%")
 
         left_t, right_c = st.columns([1.25, 1.0])
         with left_t:
@@ -201,7 +277,7 @@ with tab_analyze:
 
         st.download_button(
             "⬇️ Download Quality Report (Markdown)",
-            report_to_text(quality).encode("utf-8"),
+            analysis_report_to_text(profile).encode("utf-8"),
             file_name=f"{source_path.stem}-quality-report.md",
             mime="text/markdown",
         )
@@ -491,7 +567,7 @@ with tab_results:
         before_profile = st.session_state.get("dynamic_profile")
         after_profile = st.session_state.get("dynamic_after_profile")
         if before_profile and after_profile:
-            q_before = report_from_profile(before_profile)
-            q_after = report_from_profile(after_profile)
+            q_before = get_metrics_from_analysis(before_profile)
+            q_after = get_metrics_from_analysis(after_profile)
             comp_df = compare_metrics(q_before["metrics"], q_after["metrics"])
             st.dataframe(comp_df, use_container_width=True)

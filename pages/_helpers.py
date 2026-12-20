@@ -24,8 +24,8 @@ SAMPLE_DIR = PROJECT_DIR / "data" / "sample"
 UPLOAD_DIR = PROJECT_DIR / "data" / "raw" / "uploads"
 SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".txt", ".dat", ".xlsx", ".xls"}
 WORKSPACES_ROOT = PROCESSED_DIR / "workspaces"
-SESSIONREC_SRC = PROJECT_DIR / "SessionRec" / "src"
-SESSIONREC_TABLES = PROJECT_DIR / "SessionRec" / "outputs" / "eda" / "tables"
+SESSIONREC_SRC = PROJECT_DIR / "src"
+SESSIONREC_TABLES = PROJECT_DIR / "outputs" / "eda" / "tables"
 
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
@@ -33,26 +33,37 @@ if str(PROJECT_DIR) not in sys.path:
 
 def load_sessionrec_module(module_name: str) -> ModuleType:
     """
-    Load a module from SessionRec/src (eda, visualizations, feature_engineering)
-    without colliding with root `src` package in sys.modules.
+    Load a module from root src directory
+    without colliding with the root src package.
     """
     cache_key = f"_sessionrec_{module_name}"
+
     if cache_key in sys.modules:
         return sys.modules[cache_key]
 
     module_path = SESSIONREC_SRC / f"{module_name}.py"
+
     if not module_path.is_file():
-        raise FileNotFoundError(f"Module not found: {module_path}")
+        raise FileNotFoundError(
+            f"Module not found: {module_path}\n"
+            f"Available files: {[p.name for p in SESSIONREC_SRC.glob('*.py')]}"
+        )
 
     spec = importlib.util.spec_from_file_location(cache_key, module_path)
+
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not load spec for {module_path}")
 
     mod = importlib.util.module_from_spec(spec)
     sys.modules[cache_key] = mod
-    spec.loader.exec_module(mod)
-    return mod
 
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(cache_key, None)
+        raise
+
+    return mod
 
 def read_json_safe(path: Path) -> dict[str, Any]:
     if path.is_file():

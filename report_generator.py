@@ -160,6 +160,14 @@ def generate_markdown_report(context: dict[str, Any]) -> str:
             )
             lines.append(f"| {mrow['model']} | {vals} |")
 
+        details = tab.get("details") or {}
+        if details:
+            lines.extend(["", "### Classification Diagnostics (Confusion Matrix & ROC-AUC)"])
+            for mname, det in details.items():
+                roc = det.get("roc") or {}
+                auc_str = f"{roc['auc']:.4f}" if isinstance(roc.get("auc"), (int, float)) else "N/A"
+                lines.append(f"- **{mname}:** ROC-AUC=`{auc_str}`, CM=`{det.get('confusion_matrix')}`")
+
     if gru:
         best_hp = gru.get("best_hyperparameters", {})
         lines.extend([

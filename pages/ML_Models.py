@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import numpy as np
+from src.tabular_eval import evaluate_classifier, evaluate_regressor
 import pickle
 import pandas as pd
 import plotly.express as px
@@ -398,7 +400,9 @@ with tab_tabular:
             try:
                 with st.spinner(f"Training {task_choice} models..."):
                     results_rows = []
+                    details = {}
                     trained_models = {}
+                    positive_class = None
                     if task_choice == "Classification":
                         le = LabelEncoder()
                         y_tr_enc = le.fit_transform(y_train.astype(str))
@@ -406,6 +410,8 @@ with tab_tabular:
                         valid_mask = y_test.astype(str).isin(set(le.classes_))
                         X_te_eval = X_test[valid_mask]
                         y_te_enc = le.transform(y_test[valid_mask].astype(str))
+                        if len(le.classes_) == 2:
+                            positive_class = str(le.classes_[1])
 
                         candidates = {
                             "Logistic Regression": LogisticRegression(max_iter=1000),
@@ -414,14 +420,11 @@ with tab_tabular:
                         }
                         for name, clf in candidates.items():
                             clf.fit(X_train, y_tr_enc)
-                            preds = clf.predict(X_te_eval)
-                            results_rows.append({
-                                "model": name,
-                                "Accuracy": float(accuracy_score(y_te_enc, preds)),
-                                "F1 (weighted)": float(f1_score(y_te_enc, preds, average="weighted")),
-                            })
+                            row, det = evaluate_classifier(clf, X_te_eval, y_te_enc, le.classes_)
+                            results_rows.append({"model": name, **row})
+                            details[name] = det
                             trained_models[name] = clf
-                        results_rows.sort(key=lambda r: r["F1 (weighted)"], reverse=True)
+                        results_rows.sort(key=lambda r: r["F1"], reverse=True)
                     else:
                         y_tr_num = pd.to_numeric(y_train, errors="coerce")
                         y_te_num = pd.to_numeric(y_test, errors="coerce")
@@ -434,13 +437,8 @@ with tab_tabular:
                         }
                         for name, reg in candidates.items():
                             reg.fit(X_train[tr_ok], y_tr_num[tr_ok])
-                            preds = reg.predict(X_test[te_ok])
-                            results_rows.append({
-                                "model": name,
-                                "R2": float(r2_score(y_te_num[te_ok], preds)),
-                                "MAE": float(mean_absolute_error(y_te_num[te_ok], preds)),
-                                "RMSE": float(mean_squared_error(y_te_num[te_ok], preds) ** 0.5),
-                            })
+                            row = evaluate_regressor(reg, X_test[te_ok], y_te_num[te_ok])
+                            results_rows.append({"model": name, **row})
                             trained_models[name] = reg
                         results_rows.sort(key=lambda r: r["R2"], reverse=True)
 
@@ -452,7 +450,9 @@ with tab_tabular:
                         "task_type": task_choice.lower(),
                         "target": target_col,
                         "best_model": best_name,
+                        "positive_class": positive_class,
                         "models": results_rows,
+                        "details": details,
                     }
                     with open(ws_dir / "tabular_ml_results.json", "w", encoding="utf-8") as f:
                         json.dump(tab_payload, f, indent=2)
@@ -465,7 +465,42 @@ with tab_tabular:
             res_df = pd.DataFrame(tab_res["models"])
             st.dataframe(res_df, hide_index=True, use_container_width=True)
             metric_cols = [c for c in res_df.columns if c != "model"]
+            plot_metric = st.selectbox("Metric to plot", metric_cols, key="tab_plot_metric")
             st.plotly_chart(
-                px.bar(res_df, x="model", y=metric_cols[0], text_auto=".4f", title=f"Tabular ML Comparison ({metric_cols[0]})"),
+                px.bar(res_df, x="model", y=plot_metric, text_auto=".4f", title=f"Tabular ML Comparison ({plot_metric})"),
                 use_container_width=True,
             )
+
+            det_all = tab_res.get("details") or {}
+            if tab_res.get("task_type") == "classification" and det_all:
+                if tab_res.get("positive_class"):
+                    st.caption(
+                        f"Binary classification: Precision / Recall / F1 are computed for the positive class "
+                        f"`{tab_res['positive_class']}`."
+                    )
+                else:
+                    st.caption("Multiclass: Precision / Recall / F1 are weighted averages; ROC-AUC is one-vs-rest (weighted).")
+
+                st.markdown("#### Confusion Matrix")
+                cm_model = st.selectbox("Model", list(det_all.keys()), key="tab_cm_model")
+                det = det_all[cm_model]
+                fig_cm = px.imshow(
+                    np.array(det["confusion_matrix"]),
+                    x=det["classes"], y=det["classes"],
+                    text_auto=True, color_continuous_scale="Blues",
+                    labels=dict(x="Predicted", y="Actual", color="Count"),
+                    title=f"Confusion Matrix - {cm_model}",
+                )
+                st.plotly_chart(fig_cm, use_container_width=True)
+
+                st.markdown("#### ROC Curve")
+                roc_models = {n: d["roc"] for n, d in det_all.items() if d.get("roc")}
+                if roc_models:
+                    fig_roc = go.Figure()
+                    for n, r in roc_models.items():
+                        fig_roc.add_trace(go.Scatter(x=r["fpr"], y=r["tpr"], mode="lines", name=f"{n} (AUC={r['auc']:.3f})"))
+                    fig_roc.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines", line=dict(dash="dash", color="gray"), name="Random"))
+                    fig_roc.update_layout(title="ROC Curves", xaxis_title="False Positive Rate", yaxis_title="True Positive Rate")
+                    st.plotly_chart(fig_roc, use_container_width=True)
+                else:
+                    st.caption("ROC curve is drawn for binary classification only. Multiclass AUC is in the table above.")

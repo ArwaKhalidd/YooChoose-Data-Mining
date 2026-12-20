@@ -8,3 +8,4 @@ scikit-learn
 torch
 prefixspan
 matplotlib
+imbalanced-learn

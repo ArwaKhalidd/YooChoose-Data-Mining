@@ -152,7 +152,21 @@ with tab_tab:
     cat_encoding = tc2.selectbox("Categorical encoding", ["One-Hot Encoding", "Ordinal Encoding"])
     scaler_name = tc3.selectbox("Numeric scaling", ["StandardScaler", "MinMaxScaler", "RobustScaler", "None"])
     test_size = tc4.slider("Test split ratio", 0.10, 0.40, 0.20, 0.05)
-
+    
+    # --- Class imbalance (SMOTE) -------------------------------------------
+    is_clf_target = (
+        not pd.api.types.is_numeric_dtype(df_raw[t_col])
+        or df_raw[t_col].nunique(dropna=True) <= 15
+    )
+    use_smote = st.checkbox(
+        "Balance classes with SMOTE (applied to the TRAIN set only)",
+        value=False,
+        disabled=not is_clf_target,
+        help="Creates synthetic samples for minority classes after the split, so the test set stays untouched.",
+    )
+    if is_clf_target:
+        dist = df_raw[t_col].value_counts(dropna=True).head(15)
+        st.caption("Class distribution (raw data): " + " | ".join(f"{k}: {v:,}" for k, v in dist.items()))
     if st.button("Run Tabular Preprocessing", type="primary", disabled=not feat_cols):
         try:
             with st.spinner("Encoding, scaling, and splitting tabular dataset..."):
@@ -203,7 +217,21 @@ with tab_tab:
                 if scaler_obj is not None and num_feats:
                     X_train[num_feats] = scaler_obj.fit_transform(X_train[num_feats].astype(float))
                     X_test[num_feats] = scaler_obj.transform(X_test[num_feats].astype(float))
+                                # SMOTE: only on the training set, after split + encoding + scaling (no leakage)
+                smote_info = None
+                if use_smote and is_clf_target:
+                    from imblearn.over_sampling import SMOTE
 
+                    class_counts = y_train.value_counts()
+                    min_count = int(class_counts.min())
+                    if min_count < 2:
+                        st.warning("SMOTE skipped: every class needs at least 2 training samples.")
+                    else:
+                        before = {str(k): int(v) for k, v in class_counts.items()}
+                        smote = SMOTE(k_neighbors=min(5, min_count - 1), random_state=42)
+                        X_train, y_train = smote.fit_resample(X_train, y_train)
+                        after = {str(k): int(v) for k, v in y_train.value_counts().items()}
+                        smote_info = {"before": before, "after": after}
                 train_out = X_train.copy()
                 train_out[t_col] = y_train.values
                 test_out = X_test.copy()
@@ -220,11 +248,19 @@ with tab_tab:
                     "test_rows": int(len(test_out)),
                     "encoding": cat_encoding,
                     "scaling": scaler_name,
+                    "smote": smote_info,
                 }
                 with open(ws_dir / "tabular_prep_meta.json", "w", encoding="utf-8") as f:
                     json.dump(tab_meta, f, indent=2)
 
             st.success(f"Tabular preprocessing ready! Train: {len(train_out):,} rows × {X_train.shape[1]} features | Test: {len(test_out):,} rows.")
+            if smote_info:
+                st.markdown("**SMOTE applied: class counts in the TRAIN set**")
+                st.dataframe(
+                    pd.DataFrame({"Before SMOTE": smote_info["before"], "After SMOTE": smote_info["after"]}),
+                    use_container_width=True,
+                )
+
             st.dataframe(train_out.head(20), use_container_width=True)
         except Exception as exc:
             st.error(f"Tabular preprocessing failed: {exc}")

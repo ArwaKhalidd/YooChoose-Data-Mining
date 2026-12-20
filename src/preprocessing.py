@@ -28,12 +28,12 @@ BASE = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT = BASE / "data" / "processed" / "clicks-sample-cleaned.csv"
 DEFAULT_OUTPUT = BASE / "data" / "processed"
 
-# الـ features اللي آمنة للتدريب (بتعتمد على اللي حصل قبل الحدث بس)
+
 MODEL_FEATURES = [
     "prev_item", "prev_item_2", "position_in_session",
     "time_since_prev_sec", "hour", "weekday", "is_weekend", "item_frequency",
 ]
-# الـ features دي بتتحسب على الـ Session كلها (فيها "مستقبل")، للتحليل بس مش للتدريب
+
 ANALYSIS_ONLY_FEATURES = ["session_length", "is_last_event"]
 SCALE_COLUMNS = ["time_since_prev_sec", "item_frequency", "position_in_session"]
 
@@ -52,7 +52,7 @@ def load_cleaned_clicks(path=DEFAULT_INPUT):
     df = df.dropna(subset=[SESSION, ITEM, TIME])
     df[SESSION] = df[SESSION].astype("int64")
     df[ITEM] = df[ITEM].astype("int64")
-    # mergesort = stable: الأحداث اللي ليها نفس الـ timestamp بتفضل بترتيبها الأصلي
+
     return df.sort_values([SESSION, TIME], kind="mergesort").reset_index(drop=True)
 
 
@@ -127,7 +127,7 @@ def add_features(df, item_freq):
     df["position_in_session"] = g.cumcount() + 1
     df["prev_item"] = g["item_idx"].shift(1).fillna(0).astype("int64")
     df["prev_item_2"] = g["item_idx"].shift(2).fillna(0).astype("int64")
-    df["next_item"] = g["item_idx"].shift(-1).astype("Int64")  # الـ label (فاضي في آخر حدث)
+    df["next_item"] = g["item_idx"].shift(-1).astype("Int64")  
 
     df["time_since_prev_sec"] = g[TIME].diff().dt.total_seconds().fillna(0)
     df["hour"] = df[TIME].dt.hour
@@ -136,7 +136,7 @@ def add_features(df, item_freq):
 
     df["item_frequency"] = df[ITEM].map(item_freq).fillna(0).astype("int64")
 
-    # للتحليل بس (مش للتدريب)
+ 
     df["session_length"] = g[ITEM].transform("size")
     df["is_last_event"] = (df["position_in_session"] == df["session_length"]).astype(int)
     return df

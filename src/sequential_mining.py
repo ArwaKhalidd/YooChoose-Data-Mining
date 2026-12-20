@@ -22,15 +22,15 @@ from pathlib import Path
 import pandas as pd
 from prefixspan import PrefixSpan
 
-# يخلّي الملف يشتغل حتى لو اتشغّل مباشرة (زرار Run) مش بـ python -m
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.preprocessing import DEFAULT_OUTPUT, load_processed
 
 # ========================= Settings =========================
 MIN_SUPPORT_FRAC = 0.00003
-MAX_PATTERN_LEN = 3         # أقصى طول للـ pattern (أكبر من كده بطيء جدًا ومش بيفيد كتير)
-TOP_K_PER_RULE = 20         # أقصى عدد next-items محفوظين لكل antecedent
+MAX_PATTERN_LEN = 3         
+TOP_K_PER_RULE = 20         
 
 
 # ========================= Mining =========================
@@ -43,7 +43,7 @@ def mine_patterns(sessions, min_support_frac=MIN_SUPPORT_FRAC, max_len=MAX_PATTE
     max_sessions: لو الداتا كبيرة وعايز تجرب بسرعة، خد sample من الـ sessions.
     """
     if max_sessions and len(sessions) > max_sessions:
-        sessions = sessions[:max_sessions]  # أقدم sessions (مش random عشان نحافظ على الترتيب الزمني)
+        sessions = sessions[:max_sessions] 
 
     min_support = max(2, int(len(sessions) * min_support_frac))
     ps = PrefixSpan(sessions)
@@ -88,7 +88,7 @@ def save_mining_results(patterns, rules, idx2item, output_dir=DEFAULT_OUTPUT):
     with open(output_dir / "rules.pkl", "wb") as f:
         pickle.dump(rules, f)
 
-    # CSV مقروء بالـ item_id الأصلي (للتقرير و Person 5)
+
     rows = [
         {"length": len(p), "support": s,
          "pattern": " -> ".join(str(idx2item.get(i, i)) for i in p)}

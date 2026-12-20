@@ -131,7 +131,7 @@ class PatternRecommender:
 
         result = ranked[:k]
 
-        # Fill missing recommendations using popular items
+
         if len(result) < k:
             chosen = set(result) | seen
 

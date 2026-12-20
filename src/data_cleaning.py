@@ -23,9 +23,9 @@ from pandas.api import types as pdt
 from src.data_loader import YOOCHOOSE_COLUMNS, is_id_column, load_dataset_in_chunks
 
 PLACEHOLDERS = {"", "?", "na", "n/a", "nan", "null", "none", "unknown", "-"}
-UNDEFINED_LABEL = "undefined"   # YooChoose category 0 is labelled, not treated as missing
-SAMPLE_LIMIT = 100_000       # max values kept per column for median / IQR / mode
-SAMPLE_PER_CHUNK = 5_000     # random values taken from every chunk
+UNDEFINED_LABEL = "undefined"  
+SAMPLE_LIMIT = 100_000      
+SAMPLE_PER_CHUNK = 5_000    
 LOG_KEYS = (
     "placeholder_values", "category_zero_replaced", "invalid_timestamps", "missing_id_rows",
     "missing_rule_rows", "invalid_numeric_values", "negative_numeric_values",
@@ -657,7 +657,7 @@ def _clean_chunk(frame, dataset_type, missing_rules, options=None, stats=None):
     placeholders = set(options.get("placeholder_values", PLACEHOLDERS))
     for col in get_text_columns(result):
         raw_values = result[col].astype("string")
-    values = raw_values if col in ids else raw_values.str.strip()
+        values = raw_values if col in ids else raw_values.str.strip()
 
     mask = _placeholder_mask(
         values,
